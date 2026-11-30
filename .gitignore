@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# local leftovers and personal data
+*.bak*
+*.lnk
+*.log
+*.log.*
+config.json
+layouts/
+/tool.json
