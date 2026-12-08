@@ -21,6 +21,7 @@ from logging.handlers import RotatingFileHandler
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import skifte_core as core  # noqa: E402
+import skifte_pages as pages  # noqa: E402
 from skifte_arrange import FULL, ArrangeCanvas, ArrangeDialog, _seg, colour_for, describe  # noqa: E402
 from skifte_map import ScreenMap  # noqa: E402
 import skifte_mouse as mouse  # noqa: E402
@@ -36,7 +37,8 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,  # noqa: E402
                                QFileIconProvider, QHeaderView, QInputDialog, QKeySequenceEdit, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QScrollArea,
-                               QPlainTextEdit, QPushButton, QStackedWidget, QSystemTrayIcon, QToolTip,
+                               QPlainTextEdit, QPushButton, QRadioButton, QStackedWidget, QSystemTrayIcon,
+                               QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 log = logging.getLogger("skifte")
@@ -447,14 +449,100 @@ HK_BASE = 100  # hotkey ids: HK_BASE + the group's place in the list
 HK_MOUSE_UP, HK_MOUSE_DOWN = 90, 91  # what the mouse's gesture up / down send
 
 
-class GroupDialog(QDialog):
-    """Make or change a group, Arrange-style: your screens with the windows open now on the left - click a
-    window to put its app in the group - and the name, hotkey, order and the group's screen on the right."""
+class PagesDialog(QDialog):
+    """The pages a browser window in a startup layout opens with: one address per line, the first is in front."""
 
-    def __init__(self, parent, title, candidates, chosen, name, hotkey, screens, screen_id, windows, hides=False):
+    def __init__(self, parent, e, open_now):
         super().__init__(parent)
-        self.setWindowTitle(title)
+        self.setWindowTitle(f"Pages - {e.get('app', 'Browser')}")
         self.setObjectName("root")
+        b = e.get("browser") or {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(10)
+        root.addLayout(section("Pages to open", "When Restore doesn't find this window open, it opens a new "
+                                                "window with these pages, one tab each - the first one in front. "
+                                                "One address per line."))
+        self.chk = QCheckBox("Open these pages (off = just start the browser, as before)")
+        self.chk.setChecked(bool(b.get("open", True)))
+        root.addWidget(self.chk)
+        self.text = QPlainTextEdit("\n".join(b.get("pages") or []))
+        self.text.setPlaceholderText("https://example.com\nhttps://github.com")
+        self.text.setMinimumSize(560, 160)
+        root.addWidget(self.text, 1)
+        known, tabs = len(b.get("pages") or []), int(b.get("tabs") or 0)
+        if tabs > known:
+            n = QLabel(f"This window had {tabs} tabs when the layout was saved. Skifte can only read the page in "
+                       "front, so add the others here - or pick them from an open window below.")
+            n.setObjectName("sub")
+            n.setWordWrap(True)
+            root.addWidget(n)
+        row = QHBoxLayout()
+        lab = QLabel("Add the page an open window shows")
+        lab.setObjectName("sub")
+        row.addWidget(lab)
+        self.open_box = QComboBox()
+        for title, url in open_now:
+            self.open_box.addItem(f"{pages.site(url)} - {title[:50]}", url)
+        row.addWidget(self.open_box, 1)
+        add = QPushButton("Add")
+        add.clicked.connect(self.add_open)
+        row.addWidget(add)
+        if not open_now:
+            for wdg in (lab, self.open_box, add):
+                wdg.setVisible(False)
+        root.addLayout(row)
+        row = QHBoxLayout()
+        lab = QLabel("Profile")
+        lab.setObjectName("sub")
+        row.addWidget(lab)
+        self.prof = QComboBox()
+        for d, name in pages.profiles(e.get("exe", "")):
+            self.prof.addItem(name if name == d else f"{name}  ({d})", d)
+        i = self.prof.findData(b.get("profile", ""))
+        if i >= 0:
+            self.prof.setCurrentIndex(i)
+        row.addWidget(self.prof)
+        row.addStretch(1)
+        root.addLayout(row)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        c = QPushButton("Cancel")
+        c.clicked.connect(self.reject)
+        row.addWidget(c)
+        ok = QPushButton("Save")
+        ok.setObjectName("primary")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        row.addWidget(ok)
+        root.addLayout(row)
+
+    def add_open(self):
+        url = self.open_box.currentData()
+        if url and url not in self.urls():
+            self.text.appendPlainText(url)
+
+    def urls(self):
+        out = []
+        for line in self.text.toPlainText().splitlines():
+            u = pages.clean_url(line)
+            if u and u not in out:
+                out.append(u)
+        return out
+
+    def value(self, old):
+        b = dict(old or {})
+        b.update(open=self.chk.isChecked(), pages=self.urls(), profile=self.prof.currentData() or b.get("profile", ""))
+        return b
+
+
+class AppsPage(QWidget):
+    """Group settings, page Apps: your screens with the windows open now on the left - click a window to put its
+    app in the group - and the name, the order and the group's screen on the right."""
+
+    def __init__(self, parent, candidates, chosen, name, screens, screen_id, windows, err):
+        super().__init__(parent)
+        self.err = err
         self.apps = {k: (app, pix) for k, app, pix, _d in candidates}
         self.open_keys = {core.app_key_for(x) for x in windows}
         self.order = [k for k in chosen if k in self.apps]
@@ -466,10 +554,9 @@ class GroupDialog(QDialog):
         self.desktops, cur = core.list_desktops()
         self.desk_ids = ["all"] + [d for d, _n in self.desktops]
         self.desk = cur if cur in self.desk_ids else "all"
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(12)
-        body = QHBoxLayout()
+        self.on_change = lambda: None
+        body = QHBoxLayout(self)
+        body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(20)
 
         left = QVBoxLayout()
@@ -502,31 +589,6 @@ class GroupDialog(QDialog):
         self.name = QLineEdit(name)
         self.name.textEdited.connect(lambda *_: setattr(self, "name_touched", True))
         side.addWidget(self.name)
-        side.addLayout(section("Hotkey", "Click the box and press the combination you want - or leave it empty: "
-                                         "the group then switches with the mouse gesture, the tray and Swap now."))
-        hk_row = QHBoxLayout()
-        self.hk = QKeySequenceEdit(QKeySequence(hotkey))
-        try:
-            self.hk.setMaximumSequenceLength(1)
-        except AttributeError:
-            pass
-        hk_row.addWidget(self.hk, 1)
-        b = QPushButton("No hotkey")
-        b.setToolTip("Leave the group without a hotkey")
-        b.clicked.connect(self.hk.clear)
-        hk_row.addWidget(b)
-        side.addLayout(hk_row)
-        self.mode_row = QWidget()
-        mr = QHBoxLayout(self.mode_row)
-        mr.setContentsMargins(0, 0, 0, 0)
-        lab = QLabel("The hotkey")
-        lab.setObjectName("sub")
-        mr.addWidget(lab)
-        mbox, self.mode_group = _seg(["Switches between them", "Hides && shows them all"], mr)
-        mbox.setToolTip("With two or more apps: flip between them, or hide them all at once and bring them all back")
-        self.mode_group.button(1 if hides else 0).setChecked(True)
-        mr.addStretch(1)
-        side.addWidget(self.mode_row)
         side.addLayout(section("Apps, in order"))
         self.list = QListWidget()
         self.list.setIconSize(QSize(20, 20))
@@ -569,22 +631,6 @@ class GroupDialog(QDialog):
         side.addWidget(self.where)
         side.addStretch(1)
         body.addLayout(side, 2)
-        root.addLayout(body, 1)
-
-        row = QHBoxLayout()
-        self.err = QLabel("")
-        self.err.setObjectName("bad")
-        row.addWidget(self.err, 1)
-        b = QPushButton("Cancel")
-        b.clicked.connect(self.reject)
-        row.addWidget(b)
-        b = QPushButton("Save group")
-        b.setObjectName("primary")
-        b.setDefault(True)
-        b.clicked.connect(self.check)
-        row.addWidget(b)
-        root.addLayout(row)
-        self.resize(1080, 660)
         self.picked(screen_id)
         self.refresh()
 
@@ -635,7 +681,6 @@ class GroupDialog(QDialog):
         return out
 
     def refresh(self):
-        self.mode_row.setVisible(len(self.order) > 1)
         self.big.set_entries(self.entries())
         self.open_keys = {self.member_key(x) for x in self.windows} | {core.app_key_for(x) for x in self.windows}
         sel = self.list.currentRow()
@@ -660,6 +705,7 @@ class GroupDialog(QDialog):
         if not self.name_touched:
             self.name.setText(" ⇄ ".join(self.apps[k][0].name for k in self.order))
         self.err.setText("")
+        self.on_change()
 
     def toggle_entry(self, i):
         key = next((e["key"] for e in self.entries() if e["i"] == i), None)
@@ -711,24 +757,255 @@ class GroupDialog(QDialog):
     def picked(self, sid):
         s = next((x for x in self.screens if x.id == sid), None)
         self.where.setText(s.label() if s else "")
+        self.on_change()
 
-    def check(self):
+    def problem(self):
         if not self.order:
-            self.err.setText("Put at least one app in the group - click its window on the left. "
-                             "With one app, the hotkey hides it and brings it back.")
-            return
-        self.accept()
+            return ("Put at least one app in the group - click its window on the Apps page. "
+                    "With one app, the hotkey hides it and brings it back.")
+        return ""
 
     def defs(self):
         return {k: self.apps[k][0] for k in self.order}
 
-    def hides_all(self):
-        """Two or more apps, and the hotkey hides and shows them all (one app always hides and shows)."""
-        return len(self.order) > 1 and self.mode_group.checkedId() == 1
+    def name_of(self, k):
+        return self.apps[k][0].name
+
+    def pixmaps(self):
+        return {k: p for k, (_a, p) in self.apps.items() if p}
 
     def values(self):
         name = self.name.text().strip() or " ⇄ ".join(self.apps[k][0].name for k in self.order)
-        return list(self.order), name, self.hk.keySequence().toString(QKeySequence.PortableText), self.map.selected
+        return list(self.order), name, self.map.selected
+
+
+# What a group's hotkey does - one choice instead of three switches that met in odd ways.
+MODES = [
+    ("flip", "Flip between them \u2013 each in its own spot",
+     "Press it and the next app comes to the front. Each app can have its own place and size for every choice "
+     "- set that under Where they go."),
+    ("spot", "Flip between them \u2013 all in one spot",
+     "The apps share one place on the screen. Pressing it only changes which one is on top."),
+    ("hide", "Hide and show them all together",
+     "Press it to tuck every app in the group away; press again and they all come back."),
+]
+
+
+def group_mode(g):
+    if g and g.get("hide") and len(g.get("apps", [])) > 1:
+        return "hide"
+    return "spot" if g and g.get("stack") else "flip"
+
+
+class GroupSettings(QDialog):
+    """Everything about one group in one window: Apps | Hotkey | Where they go | Animation, one Save."""
+    PAGES = ("apps", "hotkey", "arrange", "animation")
+
+    def __init__(self, main, g, candidates, windows, page="apps", start_app=None):
+        super().__init__(main if isinstance(main, QWidget) else None)
+        self.main, self.g = main, g
+        self.setWindowTitle(f"{g['name']} - group settings" if g else "New group")
+        self.setObjectName("root")
+        self.start_app = start_app
+        self.scenes = main.scenes_of(g) if g else {}
+        self.anim = ((g or {}).get("anim") or "glide", dict((g or {}).get("anim_dir") or {}))
+        self.editor, self.ed_sig = None, None
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 18)
+        root.setSpacing(12)
+        nav = QHBoxLayout()
+        _, self.nav = _seg(["Apps", "Hotkey", "Where they go", "Animation"], nav)
+        self.nav.idClicked.connect(lambda i: self.show_page(self.PAGES[i]))
+        nav.addStretch(1)
+        root.addLayout(nav)
+        self.err = QLabel("")
+        self.err.setObjectName("bad")
+        self.err.setWordWrap(True)
+        self.pages = QStackedWidget()
+        sid = main.target_screen(g).id  # found by id, then by display name (Windows renumbers ids at times)
+        self.apps_page = AppsPage(self, candidates, list(g["apps"]) if g else [], g["name"] if g else "",
+                                  main.screens, sid, windows, self.err)
+        self.pages.addWidget(self.apps_page)
+        self.pages.addWidget(self.build_hotkey_page(g))
+        self.ed_holder = QWidget()
+        self.ed_lay = QVBoxLayout(self.ed_holder)
+        self.ed_lay.setContentsMargins(0, 0, 0, 0)
+        self.pages.addWidget(self.ed_holder)
+        root.addWidget(self.pages, 1)
+        row = QHBoxLayout()
+        row.addWidget(self.err, 1)
+        b = QPushButton("Cancel")
+        b.clicked.connect(self.reject)
+        row.addWidget(b)
+        b = QPushButton("Save" if g else "Add group")
+        b.setObjectName("primary")
+        b.setDefault(True)
+        b.clicked.connect(self.check)
+        row.addWidget(b)
+        root.addLayout(row)
+        self.apps_page.on_change = self.apps_changed
+        self.apps_changed()
+        self.resize(1120, 700)
+        self.show_page(page if page in self.PAGES else "apps")
+
+    # ---- page: hotkey ----
+    def build_hotkey_page(self, g):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+        v.addLayout(section("Hotkey", "Click the box and press the keys you want. Leave it empty and the group "
+                                      "switches only with the mouse gesture and the card's buttons."))
+        row = QHBoxLayout()
+        self.hk = QKeySequenceEdit(QKeySequence((g or {}).get("hotkey", "")))
+        try:
+            self.hk.setMaximumSequenceLength(1)
+        except AttributeError:
+            pass
+        self.hk.setMaximumWidth(260)
+        self.hk.keySequenceChanged.connect(lambda *_: self.hotkey_note())
+        row.addWidget(self.hk)
+        b = QPushButton("No hotkey")
+        b.clicked.connect(self.hk.clear)
+        row.addWidget(b)
+        self.hk_note = QLabel("")
+        self.hk_note.setObjectName("sub")
+        row.addWidget(self.hk_note, 1)
+        v.addLayout(row)
+        v.addSpacing(6)
+        v.addLayout(section("What the hotkey does"))
+        self.mode_box = QWidget()
+        mb = QVBoxLayout(self.mode_box)
+        mb.setContentsMargins(0, 0, 0, 0)
+        mb.setSpacing(4)
+        self.mode_group = QButtonGroup(self)
+        for i, (code, label, desc) in enumerate(MODES):
+            r = QRadioButton(label)
+            r.setObjectName("mode")
+            self.mode_group.addButton(r, i)
+            mb.addWidget(r)
+            d = QLabel(desc)
+            d.setObjectName("sub")
+            d.setWordWrap(True)
+            d.setContentsMargins(26, 0, 0, 8)
+            mb.addWidget(d)
+        self.mode_group.button([c for c, _l, _d in MODES].index(group_mode(g))).setChecked(True)
+        self.mode_group.idClicked.connect(lambda *_: self.mode_changed())
+        v.addWidget(self.mode_box)
+        self.single_note = QLabel("With one app in the group, the hotkey hides it and brings it back.")
+        self.single_note.setObjectName("sub")
+        v.addWidget(self.single_note)
+        v.addSpacing(6)
+        v.addLayout(section("Mouse"))
+        self.chk_mouse = QCheckBox("The mouse's gesture button works on this group too")
+        self.chk_mouse.setChecked((g or {}).get("mouse", True))
+        v.addWidget(self.chk_mouse)
+        d = QLabel("Point at one of the group's windows and use the gesture: it does what the hotkey does. "
+                   "The gesture itself is set up under Skifte's Settings tab.")
+        d.setObjectName("sub")
+        d.setWordWrap(True)
+        d.setContentsMargins(26, 0, 0, 0)
+        v.addWidget(d)
+        v.addStretch(1)
+        return page
+
+    def hotkey_note(self):
+        text = self.hotkey()
+        gid = (self.g or {}).get("id")
+        other = next((x["name"] for x in self.main.groups() if x["id"] != gid and text
+                      and x.get("hotkey", "").lower() == text.lower()), None)
+        self.hk_note.setText(f"\u26a0 {other} uses {text} already" if other else "")
+
+    def hotkey(self):
+        return self.hk.keySequence().toString(QKeySequence.PortableText)
+
+    def mode(self):
+        if len(self.apps_page.order) < 2:
+            return "single"
+        return MODES[max(0, self.mode_group.checkedId())][0]
+
+    def mode_changed(self):
+        if self.editor:
+            m = self.mode()
+            self.editor.hides = m in ("hide", "single")
+            self.editor.preview.toggles = self.editor.hides
+            self.editor.stack_toggled(m == "spot")
+            self.editor.refresh_anim()
+
+    def apps_changed(self):
+        many = len(self.apps_page.order) > 1
+        self.mode_box.setVisible(many)
+        self.single_note.setVisible(not many)
+        self.hotkey_note()
+
+    # ---- pages: where they go + animation (one editor, rebuilt when the apps or the screen change) ----
+    def saved_as_is(self):
+        """The group as saved has these apps on this screen - so trying things on the real windows makes sense."""
+        if not self.g:
+            return False
+        keys, _n, sid = self.apps_page.values()
+        return keys == list(self.g["apps"]) and sid == self.main.target_screen(self.g).id
+
+    def ensure_editor(self):
+        keys, _name, sid = self.apps_page.values()
+        sig = (tuple(keys), sid)
+        if self.editor and sig == self.ed_sig:
+            return
+        if self.editor:
+            self.scenes.update(self.editor.result())
+            self.anim = (self.editor.anim_style, dict(self.editor.anim_dirs))
+            self.ed_lay.removeWidget(self.editor)
+            self.editor.deleteLater()
+        scenes = {c: {k: tuple((self.scenes.get(c) or {}).get(k, FULL)) for k in keys} for c in keys}
+        scr = next((s for s in self.main.screens if s.id == sid), None) or self.main.target_screen(self.g)
+        w, h = scr.work[2] - scr.work[0], scr.work[3] - scr.work[1]
+        speed = next((f for c, _l, f in SPEEDS if c == self.main.cfg.get("anim_speed", "normal")), 1.0)
+        pix = dict(self.main.app_pix_ok())
+        pix.update(self.apps_page.pixmaps())
+        front = self.start_app if self.start_app in keys else (self.g or {}).get("front")
+        m = self.mode()
+        gid = (self.g or {}).get("id")
+        self.editor = ArrangeDialog(
+            self.ed_holder, scr.label(), (w, h), scr.dpi / 96, [(k, self.apps_page.name_of(k)) for k in keys], pix,
+            scenes, front if front in keys else keys[0],
+            lambda sc, ch: self.main.try_scene(gid, sc, ch) if self.saved_as_is() else self.not_yet(),
+            lambda: self.main.capture_boxes(gid) if self.saved_as_is() else ({}, self.not_yet(quiet=True)),
+            stack=m == "spot", anim=self.anim, speed=speed,
+            on_try_anim=lambda st, d: self.main.preview_anim(gid, st, d) if self.saved_as_is() else self.not_yet(),
+            hides=m in ("hide", "single"), embedded=True)
+        self.ed_lay.addWidget(self.editor)
+        self.ed_sig = sig
+
+    def not_yet(self, quiet=False):
+        msg = "Save the group first - then you can try it on the real windows."
+        if not quiet:
+            self.err.setText(msg)
+        return msg
+
+    def show_page(self, name):
+        if name in ("arrange", "animation"):
+            if self.apps_page.problem():
+                self.err.setText(self.apps_page.problem())
+                name = "apps"
+            else:
+                self.ensure_editor()
+                self.editor.show_page(1 if name == "animation" else 0)
+        self.nav.button(self.PAGES.index(name)).setChecked(True)
+        self.pages.setCurrentIndex(min(self.PAGES.index(name), 2))
+
+    def check(self):
+        why = self.apps_page.problem()
+        if why:
+            self.show_page("apps")
+            self.err.setText(why)
+            return
+        self.accept()
+
+    def result_scenes(self):
+        """(scenes, anim style, anim directions, chosen) - scenes None if Where they go was never opened."""
+        if not self.editor:
+            return None, self.anim[0], self.anim[1], None
+        return self.editor.result(), self.editor.anim_style, dict(self.editor.anim_dirs), self.editor.cur
 
 
 # ---- the window + everything behind it ----------------------------------------------------------------------
@@ -1074,7 +1351,7 @@ class Main(QWidget):
         c.hk_btn = QPushButton(g["hotkey"] or "No hotkey")
         c.hk_btn.setObjectName("hotkey")
         c.hk_btn.setToolTip("The group's hotkey - click to change it")
-        c.hk_btn.clicked.connect(lambda *_, gid=gid: self.start_hotkey_edit(gid))
+        c.hk_btn.clicked.connect(lambda *_, gid=gid: self.edit_group(gid, "hotkey"))
         c.hk_edit = QKeySequenceEdit()
         try:
             c.hk_edit.setMaximumSequenceLength(1)
@@ -1091,36 +1368,32 @@ class Main(QWidget):
         c.mouse_lab.setObjectName("mouse")
         c.mouse_lab.hide()
         top.addWidget(c.mouse_lab)
+        sb = QPushButton("Settings")
+        sb.setToolTip("Everything about this group in one place: apps, hotkey, where they go, animation")
+        sb.clicked.connect(lambda *_, gid=gid: self.edit_group(gid))
+        top.addWidget(sb)
         more = QPushButton("⋯")
         more.setObjectName("more")
         more.setFixedWidth(42)
-        more.setToolTip("More for this group")
+        more.setToolTip("Do it now")
         m = QMenu(more)
         many = len(g["apps"]) > 1
-        if many:
-            m.addAction("Swap now", lambda *_, gid=gid: self.swap(gid, "click", mode="swap"))
+        if many and not g.get("hide"):
+            m.addAction("Switch now", lambda *_, gid=gid: self.swap(gid, "click", mode="swap"))
         m.addAction("Hide / show now", lambda *_, gid=gid: self.swap(gid, "click", mode="hide"))
-        if g.get("hotkey"):
-            m.addAction("No hotkey", lambda *_, gid=gid: self.clear_hotkey(gid))
-        m.addAction("Put them there now", lambda *_, gid=gid: self.put_both(gid))
-        m.addAction("Arrange…", lambda *_, gid=gid: self.open_arrange(gid, None))
-        m.addAction("Animation…", lambda *_, gid=gid: self.open_arrange(gid, None, page="animation"))
-        sa = m.addAction("Stack in one spot (switch in place)", lambda on, gid=gid: self.toggle_group_stack(gid, on))
-        sa.setCheckable(True)
-        sa.setChecked(bool(g.get("stack")))
-        if many:
-            ha = m.addAction("Hotkey hides and shows them all", lambda on, gid=gid: self.toggle_group_hide(gid, on))
-            ha.setCheckable(True)
-            ha.setChecked(bool(g.get("hide")))
-        ma = m.addAction("Mouse gesture swaps these apps", lambda on, gid=gid: self.toggle_group_mouse(gid, on))
-        ma.setCheckable(True)
-        ma.setChecked(g.get("mouse", True))
+        m.addAction("Put them in their places now", lambda *_, gid=gid: self.put_both(gid))
         m.addSeparator()
-        m.addAction("Edit group…", lambda *_, gid=gid: self.edit_group(gid))
+        m.addAction("Settings…", lambda *_, gid=gid: self.edit_group(gid))
         m.addAction("Remove group", lambda *_, gid=gid: self.remove_group(gid))
         more.setMenu(m)
         top.addWidget(more)
         v.addLayout(top)
+        mode = {"flip": "Flips between them", "spot": "Flips in one spot", "hide": "Hides and shows them all"}
+        what = "Hides and shows it" if not many else mode[group_mode(g)]
+        summ = QLabel(f"{what} · {dict(STYLES).get(g.get('anim') or 'glide', 'Glide')} · Screen {tgt.number}"
+                      + ("" if g.get("mouse", True) else " · no mouse gesture"))
+        summ.setObjectName("faint")
+        v.addWidget(summ)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -1128,8 +1401,9 @@ class Main(QWidget):
         c.map.set_screens(self.screens, tgt.id)
         c.map.set_marks([self.app_pix.get(a.key) for a in apps])
         c.map.setFixedWidth(min(270, c.map.sizeHint().width()))
-        c.map.setToolTip("Click a screen to move this group there")
-        c.map.screenPicked.connect(lambda sid, gid=gid: self.group_screen_picked(gid, sid))
+        c.map.setToolTip("The group's screen - click to change it in the group's settings")
+        c.map.screenPicked.connect(lambda _sid, gid=gid, mp=c.map: (
+            mp.set_screens(self.screens, self.target_screen(self.group(gid)).id), self.edit_group(gid)))
         body.addWidget(c.map, 0, Qt.AlignTop)
         chips = QVBoxLayout()
         chips.setSpacing(6)
@@ -1150,7 +1424,7 @@ class Main(QWidget):
             th.set_screen(w_, h_, tgt.dpi / 96)
             th.set_pinned(a.key)
             th.setToolTip(f"Where the apps go when {a.name} is chosen - click to arrange")
-            th.clicked.connect(lambda k=a.key, gid=gid: self.open_arrange(gid, k))
+            th.clicked.connect(lambda k=a.key, gid=gid: self.edit_group(gid, "arrange", k))
             col.addWidget(th, 0, Qt.AlignHCenter)
             cap = QLabel(a.name)
             cap.setObjectName("faint")
@@ -1233,8 +1507,8 @@ class Main(QWidget):
         self.entry_pix = {}
 
         self.tree = QTreeWidget()
-        self.tree.setColumnCount(4)
-        self.tree.setHeaderLabels(["App", "Window", "Screen", "Desktop"])
+        self.tree.setColumnCount(5)
+        self.tree.setHeaderLabels(["App", "Window", "Opens", "Screen", "Desktop"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setMaximumHeight(170)
@@ -1243,7 +1517,9 @@ class Main(QWidget):
         hd.setSectionResizeMode(1, QHeaderView.Stretch)
         hd.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         hd.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hd.setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.tree.itemChanged.connect(self.tree_changed)
+        self.tree.itemDoubleClicked.connect(lambda *_: self.edit_pages())
         self.tree.itemSelectionChanged.connect(self.tree_selected)
         v.addWidget(self.tree)
 
@@ -1252,6 +1528,11 @@ class Main(QWidget):
         self.chk_start.setChecked(bool(self.cfg["start_missing"]))
         self.chk_start.toggled.connect(lambda on: self.set_cfg("start_missing", on))
         row.addWidget(self.chk_start)
+        self.btn_pages = QPushButton("Pages…")
+        self.btn_pages.setToolTip("Which pages this browser window opens with (or double-click its row)")
+        self.btn_pages.clicked.connect(lambda *_: self.edit_pages())
+        self.btn_pages.setEnabled(False)
+        row.addWidget(self.btn_pages)
         row.addStretch(1)
         self.btn_restore = QPushButton("Restore")
         self.btn_restore.setObjectName("primary")
@@ -1847,12 +2128,16 @@ class Main(QWidget):
         return out
 
     def add_group(self, *_):
-        self.group_dialog(None)
+        self.group_settings(None)
 
-    def edit_group(self, gid):
-        self.group_dialog(gid)
+    def edit_group(self, gid, page="apps", start=None):
+        self.group_settings(gid, page, start)
 
-    def group_dialog(self, gid):
+    def open_arrange(self, gid, start=None, page="arrange"):
+        self.group_settings(gid, page, start)
+
+    def group_settings(self, gid, page="apps", start=None):
+        """The one window for everything about a group: Apps, Hotkey, Where they go, Animation."""
         g = self.group(gid) if gid else None
         self.cancel_hotkey_edit()
         for hid in list(self.hk.active):  # let the dialog see the keys Skifte normally takes
@@ -1861,42 +2146,59 @@ class Main(QWidget):
         try:
             cands = self.candidates(tuple(g["apps"]) if g else ())
             by_key = {k: app for k, app, _p, _d in cands}
-            sid = ((g or {}).get("screen") or {}).get("id") or self.target_screen(g).id
-            dlg = GroupDialog(self, "Edit group" if g else "Add a group", cands, list(g["apps"]) if g else [],
-                              g["name"] if g else "", g["hotkey"] if g else "", self.screens, sid,
-                              core.list_app_windows((self.my_pid,), all_desktops=True),
-                              hides=bool((g or {}).get("hide")))
+            dlg = GroupSettings(self, g, cands, core.list_app_windows((self.my_pid,), all_desktops=True), page, start)
             ok = dlg.exec() == QDialog.Accepted
             if ok:
-                keys, name, hotkey, sid = dlg.values()
-                defs = dlg.defs()
-                hides = dlg.hides_all()
-                builtin = {a.key for a in core.PAIR}
-                for k in keys:
-                    self.apps[k] = defs.get(k) or self.apps.get(k) or by_key[k]
-                    if k not in builtin:
-                        self.cfg.setdefault("apps", {})[k] = self.apps[k].as_json()
-                s = next((x for x in self.screens if x.id == sid), None)
-                screen = {"id": s.id, "device": s.device, "rect": list(s.rect)} if s else None
-                if g:
-                    g.update(apps=keys, name=name, hotkey=hotkey, screen=screen, hide=hides)
-                    if g.get("front") not in keys:
-                        g["front"] = keys[0]
-                else:
-                    self.groups().append({"id": f"g{int(time.time() * 1000) % 10_000_000}", "name": name, "apps": keys,
-                                          "screen": screen, "hotkey": hotkey, "scenes": {}, "front": keys[0],
-                                          "anim": "glide", "hide": hides})
-                self.save()
-                dup = [x["name"] for x in self.groups()
-                       if hotkey and x["hotkey"].lower() == hotkey.lower() and x["name"] != name]
-                if dup:
-                    self.notify(f"{dup[0]} already uses {hotkey} - give one of them another hotkey with Change…")
-                log.info("group %s: %s, %s", "changed" if g else "added", name, hotkey)
+                self.save_group_settings(g, dlg, by_key)
         finally:
             if ok:
                 self.rebuild()
             else:
                 self.register_hotkeys()
+
+    def save_group_settings(self, g, dlg, by_key):
+        keys, name, sid = dlg.apps_page.values()
+        defs = dlg.apps_page.defs()
+        hotkey, mode = dlg.hotkey(), dlg.mode()
+        builtin = {a.key for a in core.PAIR}
+        for k in keys:
+            self.apps[k] = defs.get(k) or self.apps.get(k) or by_key[k]
+            if k not in builtin:
+                self.cfg.setdefault("apps", {})[k] = self.apps[k].as_json()
+        s = next((x for x in self.screens if x.id == sid), None)
+        screen = {"id": s.id, "device": s.device, "rect": list(s.rect)} if s else None
+        before = json.dumps(self.scenes_of(g), sort_keys=True) if g else ""
+        was_stack = bool((g or {}).get("stack"))
+        settings = {"apps": keys, "name": name, "hotkey": hotkey, "screen": screen, "hide": mode == "hide",
+                    "stack": mode == "spot", "mouse": dlg.chk_mouse.isChecked()}
+        if g:
+            g.update(settings)
+            if g.get("front") not in keys:
+                g["front"] = keys[0]
+        else:
+            g = dict(settings, id=f"g{int(time.time() * 1000) % 10_000_000}", scenes={}, front=keys[0], anim="glide")
+            self.groups().append(g)
+        scenes, style, dirs, chosen = dlg.result_scenes()
+        g["anim"] = style
+        g["anim_dir"] = {k: v for k, v in dirs.items() if v}
+        if scenes is not None:
+            g["scenes"] = {c: {k: [round(x, 4) for x in b] for k, b in sc.items()} for c, sc in scenes.items()}
+        elif g["stack"] and not was_stack:  # one spot, never arranged here: every app takes the front app's box
+            sc = self.scenes_of(g)
+            box = sc[g["front"]][g["front"]]
+            g["scenes"] = {c: {k: list(box) for k in keys} for c in keys}
+        self.save()
+        moved = json.dumps(self.scenes_of(g), sort_keys=True) != before or g["stack"] != was_stack
+        log.info("group %s: %s, %s, %s", "changed" if before else "added", name, hotkey or "no hotkey", mode)
+        dup = [x["name"] for x in self.groups() if hotkey and x is not g and x.get("hotkey", "").lower() == hotkey.lower()]
+        if dup:
+            self.notify(f"{dup[0]} already uses {hotkey} - give one of them another hotkey.")
+        else:
+            self.notify(f"Saved {name}.")
+        if before and moved and not self.hides(g):  # arranged differently: put the windows there now
+            self.update_arrange_views()
+            front = chosen if chosen in keys else g["front"]
+            self.try_scene(g["id"], self.scenes_of(g)[front], front)
 
     def remove_group(self, gid):
         g = self.group(gid)
@@ -1939,36 +2241,6 @@ class Main(QWidget):
                 th.setFixedSize(th.sizeHint())
             for k, r in c.rows.items():
                 r.set_size("When chosen: " + describe(scenes[k][k], (w, h)))
-
-    def open_arrange(self, gid, start=None, page="arrange"):
-        """The group's editor: Arrange (where each app goes) and Animation (how they switch)."""
-        g = self.group(gid)
-        if not g or not g["apps"]:
-            return
-        speed = next((f for c, _l, f in SPEEDS if c == self.cfg.get("anim_speed", "normal")), 1.0)
-        tgt = self.target_screen(g)
-        w, h = tgt.work[2] - tgt.work[0], tgt.work[3] - tgt.work[1]
-        dlg = ArrangeDialog(self, tgt.label(), (w, h), tgt.dpi / 96, [(a.key, a.name) for a in self.gapps(g)],
-                            self.app_pix_ok(), self.scenes_of(g), start if start in g["apps"] else g.get("front"),
-                            lambda sc, ch, gid=gid: self.try_scene(gid, sc, ch), lambda gid=gid: self.capture_boxes(gid),
-                            title=g["name"], stack=g.get("stack", False),
-                            anim=(g.get("anim") or "glide", g.get("anim_dir")), speed=speed,
-                            on_try_anim=lambda st, d, gid=gid: self.preview_anim(gid, st, d), page=page,
-                            hides=self.hides(g))
-        before = (json.dumps(self.scenes_of(g), sort_keys=True), bool(g.get("stack")))
-        if dlg.exec() == QDialog.Accepted:
-            g["anim"] = dlg.anim_style
-            g["anim_dir"] = {k: v for k, v in dlg.anim_dirs.items() if v}
-            scenes = dlg.result()
-            after = (json.dumps({c: {k: [round(x, 4) for x in b] for k, b in sc.items()} for c, sc in scenes.items()},
-                                sort_keys=True), bool(dlg.stack))
-            g["stack"] = dlg.stack
-            if after != (json.dumps({c: {k: [round(x, 4) for x in b] for k, b in sc.items()}
-                                     for c, sc in self.scenes_of(g).items()}, sort_keys=True), before[1]):
-                self.save_scenes(gid, scenes, dlg.cur)  # moved something: put the windows there
-            else:
-                self.save()
-                self.notify(f"Saved - {g['name']} switches with {dict(STYLES).get(g['anim'], g['anim']).lower()}.")
 
     def apply_scene(self, g, chosen, scene=None, quiet=False):
         """The group's apps to where this choice puts them on its screen; the chosen one goes last.
@@ -2715,6 +2987,7 @@ class Main(QWidget):
         self.btn_restore.setEnabled(has and not self.restorer)
         self.btn_lmore.setEnabled(has)
         self.lmap.set_screens(self.screens)
+        self.btn_pages.setEnabled(False)
         if not has:
             self.layout_info.setText("Nothing saved yet - arrange your windows, then press New… to save them.")
             self.lmap.set_entries([])
@@ -2731,12 +3004,13 @@ class Main(QWidget):
                 continue
             scr = core.find_screen(self.screens, e.get("screen"))
             title = e.get("title", "") + (f"   ({e['note']})" if e.get("note") else "")
-            it = QTreeWidgetItem([e.get("app", "?"), title, f"Screen {scr.number}", self.desk_name(e.get("desktop", ""))])
+            it = QTreeWidgetItem([e.get("app", "?"), title, self.opens_text(e), f"Screen {scr.number}",
+                                  self.desk_name(e.get("desktop", ""))])
             it.setData(0, Qt.UserRole, i)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(0, Qt.Checked if e.get("include", True) else Qt.Unchecked)
             if e.get("note") or not e.get("include", True):
-                for col in range(4):
+                for col in range(5):
                     it.setForeground(col, QColor(HATCH))
             self.tree.addTopLevelItem(it)
         self.tree.blockSignals(False)
@@ -2763,6 +3037,7 @@ class Main(QWidget):
             if it.data(0, Qt.UserRole) == i:
                 self.tree.scrollToItem(it)
         self.tree.blockSignals(False)
+        self.btn_pages.setEnabled(self.selected_browser() is not None)
 
     def map_selected(self, i):
         self.select_entry(i)
@@ -2771,6 +3046,48 @@ class Main(QWidget):
         items = self.tree.selectedItems()
         if items:
             self.lmap.select(items[0].data(0, Qt.UserRole))
+        self.btn_pages.setEnabled(self.selected_browser() is not None)
+
+    @staticmethod
+    def opens_text(e):
+        if not pages.is_browser_exe(e.get("exe")):
+            return ""
+        b = e.get("browser") or {}
+        urls = b.get("pages") or []
+        if not b.get("open") or not urls:
+            return "Just the browser"
+        return pages.site(urls[0]) + (f" +{len(urls) - 1}" if len(urls) > 1 else "")
+
+    def selected_browser(self):
+        items = self.tree.selectedItems() if hasattr(self, "tree") else []
+        if not items or not self.layout_data:
+            return None
+        i = items[0].data(0, Qt.UserRole)
+        e = self.layout_data["windows"][i]
+        return i if pages.is_browser_exe(e.get("exe")) else None
+
+    def edit_pages(self):
+        i = self.selected_browser()
+        if i is None:
+            return
+        e = self.layout_data["windows"][i]
+        open_now = []
+        for x in core.list_app_windows((self.my_pid,), all_desktops=True):
+            if os.path.normcase(x.exe) == os.path.normcase(e.get("exe", "")) and not pages.private_title(x.title):
+                r = pages.read_window(x.hwnd)
+                if r and not pages.is_blank(r["url"]):
+                    open_now.append((x.title, r["url"]))
+        dlg = PagesDialog(self, e, open_now)
+        if dlg.exec() == QDialog.Accepted:
+            e["browser"] = dlg.value(e.get("browser"))
+            if not e["browser"].get("profile"):
+                e["browser"]["profile"] = pages.profile_in_title(e.get("exe", ""), e.get("title", ""))
+            self.save_layout_data()
+            self.fill_tree()
+            self.select_entry(i)
+            n = len(e["browser"]["pages"])
+            self.rlog(f"{e.get('app')} opens {n} page{'s' if n != 1 else ''}." if e["browser"]["open"] and n
+                      else f"{e.get('app')} just starts the browser.")
 
     def map_moved(self, i, sid):
         """Dragged onto another screen: same spot and size relative to the screen, on the new one."""
@@ -2823,6 +3140,16 @@ class Main(QWidget):
             for e in lay["windows"]:
                 if (e.get("exe", "").lower(), e.get("aumid", "")) in off:
                     e["include"] = False
+            # A browser window whose pages were set by hand keeps them, if it still shows one of those sites.
+            kept = [o["browser"] for o in old.get("windows", []) if (o.get("browser") or {}).get("pages")]
+            for e in lay["windows"]:
+                now = (e.get("browser") or {}).get("pages") or []
+                if not now:
+                    continue
+                o = next((b for b in kept if pages.site(now[0]) in {pages.site(u) for u in b["pages"]}), None)
+                if o and len(o["pages"]) > 1:
+                    kept.remove(o)
+                    e["browser"] = dict(o, tabs=e["browser"].get("tabs", 1))
         core.save_json(layout_path(name), lay)
         log.info("saved layout %s: %d windows", name, len(lay["windows"]))
         self.reload_layouts(name)

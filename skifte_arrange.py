@@ -8,7 +8,8 @@ per app. Interactive: drag a box to move it; drag an edge or corner to resize it
 sideways. Edges snap to halves, thirds, quarters and the other box (Alt = free). An edge both boxes share
 moves both. Double-click a box for full size and back. The chosen app is always drawn in front, because that
 is what you'll see; the selected box's frame and handles are drawn on top even when it's behind.
-Not interactive: the small thumbnails in Skifte's window - click one to open ArrangeDialog on that scene.
+Not interactive: the small thumbnails in Skifte's window - click one to open the group's settings on Where they go.
+ArrangeDialog(embedded=True) is what the group settings window (skifte_app.GroupSettings) shows on its last two tabs.
 
 Boxes are fractions (left, top, right, bottom) of the screen minus the taskbar, measured on the visible
 window edges - what skifte_core.show_on() places.
@@ -640,8 +641,11 @@ class ArrangeDialog(QDialog):
 
     def __init__(self, parent, screen_label, work_px, scale, apps, pixmaps, scenes, start, on_try, on_capture,
                  colours=None, title="Arrange", stack=False, anim=("glide", None), speed=1.0, on_try_anim=None,
-                 page="arrange", hides=False):
+                 page="arrange", hides=False, embedded=False):
         super().__init__(parent)
+        self.embedded = embedded  # inside the group's settings window: no page switch or Save of its own
+        if embedded:
+            self.setWindowFlags(Qt.Widget)
         self.anim_style = anim[0] if anim and anim[0] in dict(STYLES) else "glide"
         self.anim_dirs = dict((anim[1] if anim else None) or {})  # {style: direction} - each style remembers its own
         self.speed, self.on_try_anim = speed, on_try_anim
@@ -660,13 +664,14 @@ class ArrangeDialog(QDialog):
         two = len(self.keys) == 2
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 18)
+        root.setContentsMargins(*((0, 0, 0, 0) if embedded else (22, 18, 22, 18)))
         root.setSpacing(12)
         pages_row = QHBoxLayout()
-        _, self.page_seg = _seg(["Arrange", "Animation"], pages_row)
+        seg_box, self.page_seg = _seg(["Arrange", "Animation"], pages_row)
+        seg_box.setVisible(not embedded)
         self.page_seg.idClicked.connect(self.show_page)
         pages_row.addStretch(1)
-        root.addLayout(pages_row)
+        root.addLayout(pages_row)  # embedded: there but hidden (the settings window has its own tabs)
         self.pages = QStackedWidget()
         arrange_page = QWidget()
         arr = QVBoxLayout(arrange_page)
@@ -794,19 +799,20 @@ class ArrangeDialog(QDialog):
         self.note = QLabel("")
         self.note.setObjectName("sub")
         row.addWidget(self.note, 1)
-        b_cancel = QPushButton("Cancel")
-        b_cancel.clicked.connect(self.reject)
-        row.addWidget(b_cancel)
-        b_save = QPushButton("Save")
-        b_save.setObjectName("primary")
-        b_save.setDefault(True)
-        b_save.clicked.connect(self.accept)
-        row.addWidget(b_save)
+        if not embedded:
+            b_cancel = QPushButton("Cancel")
+            b_cancel.clicked.connect(self.reject)
+            row.addWidget(b_cancel)
+            b_save = QPushButton("Save")
+            b_save.setObjectName("primary")
+            b_save.setDefault(True)
+            b_save.clicked.connect(self.accept)
+            row.addWidget(b_save)
         root.addLayout(row)
         self.canvas.changed.connect(self.keep_stacked)
         self.switch(self.cur)
         self.stack_toggled(self.stack)
-        self.chk_stack.setVisible(len(self.keys) > 1)
+        self.chk_stack.setVisible(len(self.keys) > 1 and not embedded)  # embedded: chosen on the Hotkey page
         if len(self.keys) == 1:  # one app: only where it goes when it's shown
             for wdg in self.pair_only:
                 wdg.setVisible(False)
@@ -903,7 +909,7 @@ class ArrangeDialog(QDialog):
         tr.addStretch(1)
         side.addLayout(tr)
         spd = next((label for _c, label, f in SPEEDS if abs(f - self.speed) < 0.01), "Normal")
-        note = QLabel(f"Speed: {spd} - set it under Settings.")
+        note = QLabel(f"Speed: {spd} - the same for every group, under Skifte's Settings tab.")
         note.setObjectName("faint")
         side.addWidget(note)
         holder = QWidget()

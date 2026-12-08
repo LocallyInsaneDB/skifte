@@ -25,6 +25,8 @@ import xml.etree.ElementTree as ET
 from ctypes import wintypes as w
 from dataclasses import dataclass, field
 
+import skifte_pages as pages
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32")
@@ -1387,6 +1389,10 @@ def capture_layout(name, skip_pids=()):
             "restore_max": x.restore_max, "rect": list(x.rect), "normal": list(x.normal),
             "screen": scr.as_json() if scr else None, "desktop": x.desktop,
         })
+        if not note:
+            b = pages.capture(x.exe, x.hwnd, x.title)  # a browser window: the page it shows (read only)
+            if b:
+                entries[-1]["browser"] = dict(b, open=True)
     return {"name": name, "saved": time.strftime("%Y-%m-%dT%H:%M:%S"), "screens": [s.as_json() for s in screens],
             "desktops": [{"id": d, "name": n} for d, n in desktops], "current_desktop": cur, "windows": entries}
 
@@ -1408,6 +1414,17 @@ def match_score(e, x):
     if e.get("cls") == x.cls:
         s += 2
     return s
+
+
+def entry_pages(e):
+    """A browser window in a layout that opens its own pages: {"profile", "pages"}; None = start it plainly."""
+    b = e.get("browser") or {}
+    if b.get("open") and [u for u in b.get("pages") or [] if u] and pages.is_browser_exe(e.get("exe")):
+        return b
+    return None
+
+
+SIGN_IN = ("login", "sso", "auth", "account", "signin")
 
 
 def app_key(e):
@@ -1455,6 +1472,8 @@ class Restorer:
         self.seen_at, self.ok_since, self.desk_note, self.launched, self.said = {}, {}, {}, set(), set()
         self.t0 = 0.0
         self.owed, self.had, self.last_start = {}, {}, {}
+        self.opened, self.at_start, self.urls = {}, set(), {}  # browser windows Restore opened with their pages
+        self.paged = [i for i, e in enumerate(self.entries) if entry_pages(e)]
         self.targets =[self._target(e) for e in self.entries]
         today, self.cur_desk = list_desktops()
         self.desk_names = dict(today)
@@ -1504,9 +1523,12 @@ class Restorer:
         # for every window that is missing, not once per program. The first now, the rest one at a time from
         # step() as the windows show up.
         self.owed, self.had, self.last_start = {}, {}, {}
+        self.at_start = {x.hwnd for x in live}
+        self._open_pages(live)
         by_app = {}
-        for e in self.entries:
-            by_app.setdefault(app_key(e), []).append(e)
+        for i, e in enumerate(self.entries):
+            if i not in self.paged:  # a browser window with its own pages is opened by _open_pages
+                by_app.setdefault(app_key(e), []).append(e)
         for k, es in by_app.items():
             e = es[0]
             have = sum(1 for x in live if entry_matches(e, x))
@@ -1521,6 +1543,53 @@ class Restorer:
                 continue
             self.owed[k] = (e, short)
             self._start_next(k, have)
+
+    def _url(self, x):
+        """The page a browser window shows now (read once a step)."""
+        if x.hwnd not in self.urls:
+            r = pages.read_window(x.hwnd)
+            self.urls[x.hwnd] = (r or {}).get("url", "")
+        return self.urls[x.hwnd]
+
+    def _shows_pages(self, i, x):
+        b = entry_pages(self.entries[i])
+        return pages.site(self._url(x)) in {pages.site(u) for u in b["pages"]}
+
+    def _pages_fit(self, i, x, now):
+        """Can this open window be entry i's? It shows one of its sites - or Restore opened the pages, and this is
+        a new window of that browser that is still loading or signing in (or nothing better came for 10 s)."""
+        if self._shows_pages(i, x):
+            return True
+        if i not in self.opened or x.hwnd in self.at_start:
+            return False
+        url = self._url(x)
+        if pages.is_blank(url) or any(w in pages.site(url) for w in SIGN_IN):
+            return True
+        return now - self.opened[i] > 10
+
+    def _open_pages(self, live):
+        """Every browser window with saved pages that no open window shows: opened in a new window."""
+        claimed = set()
+        for i in self.paged:
+            e, b = self.entries[i], entry_pages(self.entries[i])
+            have = next((x for x in live if x.hwnd not in claimed and entry_matches(e, x) and self._shows_pages(i, x)), None)
+            if have:
+                claimed.add(have.hwnd)
+                continue
+            n = len(b["pages"])
+            what = f"{n} page{'s' if n != 1 else ''}" if n > 1 else pages.site(b["pages"][0]) or "its page"
+            if not self.launch_missing:
+                continue
+            if self.dry:
+                self.log(f"Would open {e['app']} with {what}")
+                continue
+            try:
+                pages.open_pages(e["exe"], b.get("profile", ""), b["pages"])
+            except OSError as ex:
+                self.log(f"Couldn't open {e['app']} with {what}: {ex.strerror or ex}")
+                continue
+            self.opened[i] = time.time()
+            self.log(f"Opening {e['app']} with {what}…")
 
     def _start_next(self, k, have):
         e, left = self.owed.pop(k)
@@ -1622,7 +1691,8 @@ class Restorer:
             self.log(f"{e['app']} moved by itself - put back on {where}")
 
     def _watch(self, i):
-        return self.WATCH_STARTED if app_key(self.entries[i]) in self.launched else self.WATCH_OPEN
+        started = app_key(self.entries[i]) in self.launched or i in self.opened
+        return self.WATCH_STARTED if started else self.WATCH_OPEN
 
     def step(self):
         now = time.time()
@@ -1648,10 +1718,14 @@ class Restorer:
                 self._forget(i)
                 self._take(i, best.hwnd, now)
                 taken.add(best.hwnd)
-        for i, e in enumerate(self.entries):
+        self.urls = {}
+        order = self.paged + [i for i in range(len(self.entries)) if i not in self.paged]
+        for i in order:
+            e = self.entries[i]
             if i in self.assigned or i in self.failed:
                 continue
-            cands = [x for x in live if x.hwnd not in taken and entry_matches(e, x)]
+            cands = [x for x in live if x.hwnd not in taken and entry_matches(e, x)
+                     and (i not in self.paged or self._pages_fit(i, x, now))]
             if cands:
                 best = max(cands, key=lambda x: self._score(i, x))
                 self._take(i, best.hwnd, now)
@@ -1730,7 +1804,9 @@ class Restorer:
             if self.tries.get(i, 0) > 1:
                 return "busy", "Moved by itself - putting it back"
             return "busy", "Placed - checking it stays"
-        if app_key(e) in self.launched:
+        if i in self.opened:
+            return "busy", "Opening its pages…"
+        if app_key(e) in self.launched and i not in self.paged:
             return "busy", "Starting…"
         return "wait", "Waiting for its window"
 
