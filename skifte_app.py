@@ -620,18 +620,13 @@ class AppsPage(QWidget):
         self.add_btn.clicked.connect(lambda *_: self.add_closed())
         self.add_row.addWidget(self.add_btn)
         side.addLayout(self.add_row)
-        side.addLayout(section("Screen", "Where the group's apps go."))
-        self.map = ScreenMap("pick", 90)
-        self.map.set_screens(screens, screen_id)
-        self.map.screenPicked.connect(self.picked)
-        side.addWidget(self.map)
-        self.where = QLabel("")
-        self.where.setObjectName("sub")
-        self.where.setWordWrap(True)
-        side.addWidget(self.where)
+        note = QLabel("Which screen the group goes on is chosen under Where they go.")
+        note.setObjectName("faint")
+        note.setWordWrap(True)
+        side.addWidget(note)
         side.addStretch(1)
         body.addLayout(side, 2)
-        self.picked(screen_id)
+        self.screen_id = screen_id
         self.refresh()
 
     # ---- what's chosen ----
@@ -701,7 +696,6 @@ class AppsPage(QWidget):
         has_closed = self.add_box.count() > 0
         self.add_box.setVisible(has_closed)
         self.add_btn.setVisible(has_closed)
-        self.map.set_marks([self.apps[k][1] for k in self.order])
         if not self.name_touched:
             self.name.setText(" ⇄ ".join(self.apps[k][0].name for k in self.order))
         self.err.setText("")
@@ -754,11 +748,6 @@ class AppsPage(QWidget):
             self.order.append(k)
             self.refresh()
 
-    def picked(self, sid):
-        s = next((x for x in self.screens if x.id == sid), None)
-        self.where.setText(s.label() if s else "")
-        self.on_change()
-
     def problem(self):
         if not self.order:
             return ("Put at least one app in the group - click its window on the Apps page. "
@@ -776,7 +765,7 @@ class AppsPage(QWidget):
 
     def values(self):
         name = self.name.text().strip() or " ⇄ ".join(self.apps[k][0].name for k in self.order)
-        return list(self.order), name, self.map.selected
+        return list(self.order), name, self.screen_id
 
 
 # What a group's hotkey does - one choice instead of three switches that met in odd ways.
@@ -830,6 +819,9 @@ class GroupSettings(QDialog):
         self.ed_holder = QWidget()
         self.ed_lay = QVBoxLayout(self.ed_holder)
         self.ed_lay.setContentsMargins(0, 0, 0, 0)
+        self.ed_lay.setSpacing(8)
+        self.where_row = self.build_where(main.screens, sid)
+        self.ed_lay.addWidget(self.where_row)
         self.pages.addWidget(self.ed_holder)
         root.addWidget(self.pages, 1)
         row = QHBoxLayout()
@@ -845,7 +837,7 @@ class GroupSettings(QDialog):
         root.addLayout(row)
         self.apps_page.on_change = self.apps_changed
         self.apps_changed()
-        self.resize(1120, 700)
+        self.resize(1120, 800)
         self.show_page(page if page in self.PAGES else "apps")
 
     # ---- page: hotkey ----
@@ -973,8 +965,58 @@ class GroupSettings(QDialog):
             stack=m == "spot", anim=self.anim, speed=speed,
             on_try_anim=lambda st, d: self.main.preview_anim(gid, st, d) if self.saved_as_is() else self.not_yet(),
             hides=m in ("hide", "single"), embedded=True)
-        self.ed_lay.addWidget(self.editor)
+        self.ed_lay.insertWidget(0, self.editor)
+        self.editor.canvas.changed.connect(self.grid_changed)
+        self.editor.tabs.idClicked.connect(lambda *_: self.grid_changed())
         self.ed_sig = sig
+        self.grid_changed()
+
+    # ---- the screen: a map of every screen, the group's grid is dragged onto the one it should go on ----
+    def build_where(self, screens, sid):
+        box = QWidget()
+        h = QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(16)
+        self.where_map = ScreenMap("place", 96)
+        self.where_map.set_screens(screens, sid)
+        self.where_map.setFixedWidth(min(520, max(200, self.where_map.sizeHint().width())))
+        self.where_map.screenPicked.connect(self.screen_dropped)
+        h.addWidget(self.where_map, 0, Qt.AlignTop)
+        v = QVBoxLayout()
+        v.setSpacing(4)
+        v.addLayout(section("Which screen", "Drag the grid onto the screen the group should go on - or click that "
+                                             "screen."))
+        self.where_lab = QLabel("")
+        self.where_lab.setObjectName("sub")
+        self.where_lab.setWordWrap(True)
+        v.addWidget(self.where_lab)
+        v.addStretch(1)
+        h.addLayout(v, 1)
+        self.show_where(sid)
+        return box
+
+    def show_where(self, sid):
+        s = next((x for x in self.main.screens if x.id == sid), None)
+        self.where_lab.setText(s.label() if s else "")
+
+    def grid_changed(self):
+        """The map shows the boxes of the arrangement being edited, on the screen the group is going to."""
+        if not self.editor:
+            return
+        boxes = self.editor.current()
+        self.where_map.set_grid({k: (b, colour_for(k)) for k, b in boxes.items()})
+        self.where_map.set_marks([])
+
+    def screen_dropped(self, sid):
+        if sid == self.apps_page.screen_id:
+            return
+        if self.editor:  # the editor is rebuilt for the new screen's shape: keep what was drawn
+            self.scenes.update(self.editor.result())
+            self.anim = (self.editor.anim_style, dict(self.editor.anim_dirs))
+        self.apps_page.screen_id = sid
+        self.show_where(sid)
+        self.ensure_editor()
+        self.apps_changed()
 
     def not_yet(self, quiet=False):
         msg = "Save the group first - then you can try it on the real windows."
@@ -990,6 +1032,7 @@ class GroupSettings(QDialog):
             else:
                 self.ensure_editor()
                 self.editor.show_page(1 if name == "animation" else 0)
+        self.where_row.setVisible(name == "arrange")
         self.nav.button(self.PAGES.index(name)).setChecked(True)
         self.pages.setCurrentIndex(min(self.PAGES.index(name), 2))
 
@@ -1401,9 +1444,9 @@ class Main(QWidget):
         c.map.set_screens(self.screens, tgt.id)
         c.map.set_marks([self.app_pix.get(a.key) for a in apps])
         c.map.setFixedWidth(min(270, c.map.sizeHint().width()))
-        c.map.setToolTip("The group's screen - click to change it in the group's settings")
+        c.map.setToolTip("The group's screen - click to change it: drag the grid onto another screen")
         c.map.screenPicked.connect(lambda _sid, gid=gid, mp=c.map: (
-            mp.set_screens(self.screens, self.target_screen(self.group(gid)).id), self.edit_group(gid)))
+            mp.set_screens(self.screens, self.target_screen(self.group(gid)).id), self.edit_group(gid, "arrange")))
         body.addWidget(c.map, 0, Qt.AlignTop)
         chips = QVBoxLayout()
         chips.setSpacing(6)
@@ -3344,6 +3387,23 @@ def style_app(app):
     app.setStyleSheet(QSS)
 
 
+MUSEN_EXE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Musen", "musen.exe")
+
+
+def start_musen():
+    """Musen (Tools\\Musen, the mouse app that stands in for Logi Options+) starts with Skifte: a plain, visible
+    start (it has a tray icon), no startup entry of its own. Musen quits by itself if it already runs or if
+    Logi Options+ is running. Nothing happens until musen.exe is there."""
+    if not os.path.exists(MUSEN_EXE):
+        return
+    try:
+        import subprocess
+        subprocess.Popen([MUSEN_EXE, "--from-skifte"], cwd=os.path.dirname(MUSEN_EXE), close_fds=True)
+        log.info("started Musen")
+    except OSError as ex:
+        log.warning("couldn't start Musen: %s", ex)
+
+
 def main(argv):
     setup_logging()
     try:
@@ -3372,6 +3432,8 @@ def main(argv):
     style_app(app)
     win = Main()
     win.server = server
+    if win.cfg.get("start_musen", True):
+        start_musen()
     def on_connection():
         c = server.nextPendingConnection()
 
@@ -3384,6 +3446,13 @@ def main(argv):
                 g = next((x for x in win.groups() if parts[1].lower() in (x["id"].lower(), x["name"].lower())), None)
                 if g:
                     win.swap(g["id"], "hotkey", parts[2] if len(parts) > 2 and parts[2] else None)
+            elif msg.startswith(b"mouse\t"):  # Musen (Tools\Musen): the gesture button's up (-1) / down (1)
+                try:
+                    step = int(msg.split(b"\t", 1)[1])
+                except ValueError:
+                    step = 0
+                if step and win.cfg.get("mouse", True):
+                    win.mouse_gesture(-1 if step < 0 else 1)
             else:
                 win.open_window()
         c.readyRead.connect(got)

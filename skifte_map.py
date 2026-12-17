@@ -5,6 +5,8 @@ pick mode:   click a monitor to choose it (a group's screen). The chosen one is 
 layout mode: the windows of a saved startup layout drawn on the monitors, in their stacking order (the top
              window last). Click one to select it, double-click to leave it out of (or put it back into) the
              layout, drag it onto another monitor to move it there.
+place mode:  like pick, but the group's arrangement (its grid of boxes) is drawn on the chosen monitor and can be
+             dragged onto any other monitor - or click a monitor to send it there.
 choose mode: the windows open now; click one to put its app in (or take it out of) a group. Chosen apps are
              outlined with their place in the group.
 """
@@ -33,9 +35,10 @@ class ScreenMap(QWidget):
         self.sel = -1
         self.hover = ""
         self.drag = None
+        self.grid = {}  # place mode: {key: ((l, t, r, b) as fractions of the work area, "#colour")}
         self.setMinimumHeight(height)
         self.setMouseTracking(True)
-        self.setCursor(Qt.PointingHandCursor if mode == "pick" else Qt.ArrowCursor)
+        self.setCursor(Qt.PointingHandCursor if mode in ("pick", "place") else Qt.ArrowCursor)
 
     # ---- data ----
     def set_screens(self, screens, selected=""):
@@ -46,6 +49,10 @@ class ScreenMap(QWidget):
 
     def set_marks(self, pixmaps):
         self.marks = [p for p in pixmaps if p]
+        self.update()
+
+    def set_grid(self, grid):
+        self.grid = dict(grid)
         self.update()
 
     def set_entries(self, entries):
@@ -109,8 +116,10 @@ class ScreenMap(QWidget):
         for s in self.screens:
             r = self.to_view(s.rect)
             work = self.to_view(s.work)
-            chosen = self.mode == "pick" and s.id == self.selected
-            hot = self.mode == "pick" and s.id == self.hover and not chosen
+            pickish = self.mode in ("pick", "place")
+            chosen = pickish and s.id == self.selected
+            drop = bool(self.drag and self.drag.get("moving") and s.id == self.drag.get("over"))
+            hot = pickish and (s.id == self.hover or drop) and not chosen
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(GRAPHITE))
             p.drawRoundedRect(r.adjusted(-2, -2, 2, 2), 4, 4)
@@ -122,7 +131,7 @@ class ScreenMap(QWidget):
                 p.setPen(QPen(QColor(GOOD), 2.5))
                 p.setBrush(Qt.NoBrush)
                 p.drawRoundedRect(r.adjusted(-2, -2, 2, 2), 4, 4)
-            if self.mode == "pick" or not self.entries:
+            if pickish or not self.entries:
                 f = QFont(DISPLAY, max(7, min(20, int(r.height() * 0.32))))
                 f.setBold(True)
                 p.setFont(f)
@@ -134,13 +143,39 @@ class ScreenMap(QWidget):
                 p.setFont(f)
                 p.setPen(QColor(FAINT))
                 p.drawText(r.adjusted(4, 2, -4, -2), Qt.AlignLeft | Qt.AlignTop, str(s.number))
-            if chosen and self.marks:
+            if drop:
+                p.setPen(QPen(QColor(GOOD), 2, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(r.adjusted(-2, -2, 2, 2), 4, 4)
+            if self.mode == "place" and chosen and self.grid:
+                self._paint_grid(p, work)
+            if chosen and self.marks and self.mode != "place":
                 sz = max(10.0, min(18.0, r.height() * 0.28))
                 for n, pm in enumerate(self.marks[:4]):
                     p.drawPixmap(QRectF(r.left() + 3 + n * (sz + 2), r.bottom() - sz - 3, sz, sz), pm, QRectF(pm.rect()))
         if self.mode in ("layout", "choose"):
             self._paint_entries(p)
         p.end()
+
+    def _grid_rect(self):
+        s = next((x for x in self.screens if x.id == self.selected), None)
+        return self.to_view(s.work) if s else None
+
+    def _paint_grid(self, p, work):
+        """The group's boxes on the chosen screen; while dragging they follow the pointer."""
+        moving = bool(self.drag and self.drag.get("moving"))
+        area = QRectF(work)
+        if moving:
+            area.translate(self.drag["dx"], self.drag["dy"])
+            p.setClipping(False)
+        for k, (b, colour) in self.grid.items():
+            r = QRectF(area.left() + b[0] * area.width(), area.top() + b[1] * area.height(),
+                       (b[2] - b[0]) * area.width(), (b[3] - b[1]) * area.height()).adjusted(1, 1, -1, -1)
+            col = QColor(colour)
+            col.setAlpha(215 if moving else 190)
+            p.setBrush(col)
+            p.setPen(QPen(QColor(GOOD if moving else "#FFFFFF"), 1.5 if moving else 1))
+            p.drawRoundedRect(r, 2, 2)
 
     def _paint_entries(self, p):
         fm_font = QFont("Segoe UI", 8)
@@ -189,13 +224,24 @@ class ScreenMap(QWidget):
     # ---- mouse ----
     def mouseMoveEvent(self, ev):
         pos = ev.position()
-        if self.mode == "pick":
+        if self.mode == "place" and self.drag and ev.buttons() & Qt.LeftButton:
+            dx, dy = pos.x() - self.drag["x"], pos.y() - self.drag["y"]
+            if self.drag.get("moving") or abs(dx) + abs(dy) > 4:
+                t = self.screen_at(pos)
+                self.drag.update(moving=True, dx=dx, dy=dy, over=t.id if t else "")
+                self.setCursor(Qt.ClosedHandCursor)
+                self.update()
+            return
+        if self.mode in ("pick", "place"):
             s = self.screen_at(pos)
             sid = s.id if s else ""
             if sid != self.hover:
                 self.hover = sid
                 self.setToolTip(f"Screen {s.number} - {s.name}, {s.w}×{s.h}" if s else "")
                 self.update()
+            if self.mode == "place":
+                g = self._grid_rect()
+                self.setCursor(Qt.OpenHandCursor if g and g.contains(pos) else Qt.PointingHandCursor)
             return
         if self.drag and ev.buttons() & Qt.LeftButton:
             dx, dy = pos.x() - self.drag["x"], pos.y() - self.drag["y"]
@@ -223,7 +269,12 @@ class ScreenMap(QWidget):
         if ev.button() != Qt.LeftButton:
             return
         pos = ev.position()
-        if self.mode == "pick":
+        if self.mode == "place":
+            g = self._grid_rect()
+            if g and g.contains(pos):  # grab the grid: drag it to any screen
+                self.drag = {"x": pos.x(), "y": pos.y(), "dx": 0, "dy": 0, "over": ""}
+                return
+        if self.mode in ("pick", "place"):
             s = self.screen_at(pos)
             if s:
                 self.selected = s.id
@@ -242,7 +293,14 @@ class ScreenMap(QWidget):
 
     def mouseReleaseEvent(self, ev):
         d, self.drag = self.drag, None
-        self.setCursor(Qt.ArrowCursor)
+        self.setCursor(Qt.PointingHandCursor if self.mode in ("pick", "place") else Qt.ArrowCursor)
+        if d and self.mode == "place":
+            t = self.screen_at(ev.position())
+            if d.get("moving") and t and t.id != self.selected:
+                self.selected = t.id
+                self.screenPicked.emit(t.id)
+            self.update()
+            return
         if not d or not d.get("moving"):
             self.update()
             return

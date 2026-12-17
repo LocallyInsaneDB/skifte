@@ -67,8 +67,38 @@ def matches(macro, text):
     return have_mods == want_mods and HID_KEYS.get(k.get("code")) == want_key
 
 
+MUSEN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Musen")
+
+
+def musen_status():
+    """The same answer as gesture_status() when Musen (Tools\\Musen) drives the mouse instead of Logi Options+:
+    musen.exe is there and musen.toml sends the gesture's up / down to Skifte (straight through Skifte's pipe,
+    so the hotkeys don't matter). None when Musen isn't in use."""
+    exe, cfg = os.path.join(MUSEN_DIR, "musen.exe"), os.path.join(MUSEN_DIR, "musen.toml")
+    if not (os.path.exists(exe) and os.path.exists(cfg)):
+        return None
+    st = {"found": True, "device": "MX Master 4", "preset": "Musen", "up": "", "down": "", "up_ok": False,
+          "down_ok": False, "ok": False, "error": ""}
+    try:
+        import tomllib
+        with open(cfg, "rb") as f:
+            g = tomllib.load(f).get("gesture", {})
+    except (OSError, ValueError) as ex:
+        st["error"] = f"couldn't read musen.toml ({ex})"
+        return st
+    for d in ("up", "down"):
+        a = g.get(d) or {}
+        st[d + "_ok"] = a.get("do") == "skifte"
+        st[d] = "Skifte" if st[d + "_ok"] else (a.get("do") or "nothing")
+    st["ok"] = st["up_ok"] and st["down_ok"]
+    return st
+
+
 def gesture_status(up_text, down_text):
     """{'found', 'device', 'preset', 'up', 'down', 'up_ok', 'down_ok', 'ok', 'error'} - read-only."""
+    musen = musen_status()
+    if musen:
+        return musen
     st = {"found": False, "device": "", "preset": "", "up": "", "down": "", "up_ok": False, "down_ok": False,
           "ok": False, "error": ""}
     if not os.path.exists(LOGI_DB):
