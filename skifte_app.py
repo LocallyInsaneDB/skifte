@@ -1734,10 +1734,22 @@ class Main(QWidget):
             if k not in singles:
                 m = core.find_main_window(app, wins, self.mains.get(k, 0))
                 self.mains[k] = m.hwnd if m else 0
-        # picked windows: the ones whose own window is still open claim it first, then the rest by their match
-        taken = set()
-        singles.sort(key=lambda k: 0 if (self.mains.get(k) or self.apps[k].hwnd) in {x.hwnd for x in wins} else 1)
+        # picked windows: one whose followed window still exists keeps it - also while that window is out of the
+        # list for a moment (another virtual desktop, a tab being dragged). Matching by title again then used to
+        # lock onto some other window with the same title for good, and the real one became "not a group app".
+        # Only a member whose window is really gone looks for a new one by its title.
+        live = {x.hwnd for x in wins}
+        taken, held = set(), set()
         for k in singles:
+            h = self.apps[k].hwnd
+            if h and core.user32.IsWindow(h) and \
+                    os.path.basename(core.window_exe(h)).lower() in self.apps[k].exes:
+                self.mains[k] = h if h in live else 0
+                taken.add(h)
+                held.add(k)
+        for k in singles:
+            if k in held:
+                continue
             app = self.apps[k]
             m = core.find_main_window(app, wins, self.mains.get(k, 0), frozenset(taken))
             self.mains[k] = m.hwnd if m else 0
