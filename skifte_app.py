@@ -781,7 +781,7 @@ MODES = [
 
 
 def group_mode(g):
-    if g and g.get("hide") and len(g.get("apps", [])) > 1:
+    if g and g.get("hide"):
         return "hide"
     return "spot" if g and g.get("stack") else "flip"
 
@@ -884,7 +884,7 @@ class GroupSettings(QDialog):
         self.mode_group.button([c for c, _l, _d in MODES].index(group_mode(g))).setChecked(True)
         self.mode_group.idClicked.connect(lambda *_: self.mode_changed())
         v.addWidget(self.mode_box)
-        self.single_note = QLabel("With one app in the group, the hotkey hides it and brings it back.")
+        self.single_note = QLabel("With one app in the group the hotkey always hides it and brings it back; the choice above applies once you add more apps.")
         self.single_note.setObjectName("sub")
         v.addWidget(self.single_note)
         v.addSpacing(6)
@@ -912,21 +912,19 @@ class GroupSettings(QDialog):
         return self.hk.keySequence().toString(QKeySequence.PortableText)
 
     def mode(self):
-        if len(self.apps_page.order) < 2:
-            return "single"
         return MODES[max(0, self.mode_group.checkedId())][0]
 
     def mode_changed(self):
         if self.editor:
             m = self.mode()
-            self.editor.hides = m in ("hide", "single")
+            self.editor.hides = m == "hide" or len(self.apps_page.order) < 2
             self.editor.preview.toggles = self.editor.hides
             self.editor.stack_toggled(m == "spot")
             self.editor.refresh_anim()
 
     def apps_changed(self):
         many = len(self.apps_page.order) > 1
-        self.mode_box.setVisible(many)
+        self.mode_box.setVisible(True)
         self.single_note.setVisible(not many)
         self.hotkey_note()
 
@@ -964,7 +962,7 @@ class GroupSettings(QDialog):
             lambda: self.main.capture_boxes(gid) if self.saved_as_is() else ({}, self.not_yet(quiet=True)),
             stack=m == "spot", anim=self.anim, speed=speed,
             on_try_anim=lambda st, d: self.main.preview_anim(gid, st, d) if self.saved_as_is() else self.not_yet(),
-            hides=m in ("hide", "single"), embedded=True)
+            hides=m == "hide" or len(keys) < 2, embedded=True)
         self.ed_lay.insertWidget(0, self.editor)
         self.editor.canvas.changed.connect(self.grid_changed)
         self.editor.tabs.idClicked.connect(lambda *_: self.grid_changed())
