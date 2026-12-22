@@ -71,7 +71,8 @@ MUSEN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 
 
 def musen_status():
-    """The same answer as gesture_status() when Musen (Tools\\Musen) drives the mouse instead of Logi Options+:
+    """The same answer as gesture_status() when Musen (an optional companion mouse app, not part of this repo)
+    drives the mouse instead of Logi Options+:
     musen.exe is there and musen.toml sends the gesture's up / down to Skifte (straight through Skifte's pipe,
     so the hotkeys don't matter). None when Musen isn't in use."""
     exe, cfg = os.path.join(MUSEN_DIR, "musen.exe"), os.path.join(MUSEN_DIR, "musen.toml")

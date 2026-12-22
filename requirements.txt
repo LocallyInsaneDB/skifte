@@ -1,0 +1,3 @@
+PySide6_Essentials==6.12.0
+comtypes==1.5.0
+pyvda==0.6.0

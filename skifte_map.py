@@ -10,7 +10,7 @@ place mode:  like pick, but the group's arrangement (its grid of boxes) is drawn
 choose mode: the windows open now; click one to put its app in (or take it out of) a group. Chosen apps are
              outlined with their place in the group.
 """
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 

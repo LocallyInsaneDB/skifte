@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# skifte - Git Bash twin of skifte.cmd: no arguments opens the window, anything else is a command (skifte.py).
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+V="$LOCALAPPDATA/Skifte/venv/Scripts"
+[ -x "$V/python.exe" ] || { echo "Run setup.cmd first." >&2; exit 1; }
+if [ $# -eq 0 ]; then "$V/pythonw.exe" "$HERE/skifte_app.py" & disown; exit 0; fi
+exec "$V/python.exe" "$HERE/skifte.py" "$@"

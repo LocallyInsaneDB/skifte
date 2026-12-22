@@ -3,7 +3,7 @@ arrangements per app, a dynamic-island strip that shows new activity, and saved 
 back after a restart.
 
 Window + tray app (PySide6). Start it with skifte.cmd (venv pythonw).
-Settings and layouts live in %LOCALAPPDATA%\\Skifte. Nothing starts with Windows: pin Skifte.lnk instead.
+Settings and layouts live in %LOCALAPPDATA%\\Skifte. Nothing starts with Windows: start it yourself, or pin a shortcut.
 """
 import copy
 import json
@@ -31,14 +31,13 @@ from skifte_motion import SPEEDS, STYLES, SwitchCover  # noqa: E402
 from skifte_haptics import Haptics  # noqa: E402
 
 from PySide6.QtCore import QFileInfo, QPoint, QRectF, QSize, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import (QActionGroup, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence,  # noqa: E402
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence,  # noqa: E402
                            QLinearGradient, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout,  # noqa: E402
                                QFileIconProvider, QHeaderView, QInputDialog, QKeySequenceEdit, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QScrollArea,
                                QPlainTextEdit, QPushButton, QRadioButton, QStackedWidget, QSystemTrayIcon,
-                               QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 log = logging.getLogger("skifte")
@@ -3401,9 +3400,9 @@ MUSEN_EXE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 
 
 def start_musen():
-    """Musen (Tools\\Musen, the mouse app that stands in for Logi Options+) starts with Skifte: a plain, visible
-    start (it has a tray icon), no startup entry of its own. Musen quits by itself if it already runs or if
-    Logi Options+ is running. Nothing happens until musen.exe is there."""
+    """Musen (an optional companion mouse app, not part of this repo) can start with Skifte: a plain, visible
+    start (it has a tray icon). Off unless config.json says "start_musen": true, and nothing happens unless
+    ..\\Musen\\musen.exe is there."""
     if not os.path.exists(MUSEN_EXE):
         return
     try:
@@ -3421,7 +3420,7 @@ def main(argv):
     except (AttributeError, OSError):
         pass
     app = QApplication(argv)
-    if "--write-icon" in argv:  # used once to make Skifte.lnk's icon
+    if "--write-icon" in argv:  # writes the icon file for a shortcut (setup.cmd uses it)
         path = argv[argv.index("--write-icon") + 1]
         ok = make_icon().pixmap(256, 256).toImage().save(path, "ICO")
         print("icon", "written" if ok else "FAILED", path)
@@ -3442,7 +3441,7 @@ def main(argv):
     style_app(app)
     win = Main()
     win.server = server
-    if win.cfg.get("start_musen", True):
+    if win.cfg.get("start_musen", False):
         start_musen()
     def on_connection():
         c = server.nextPendingConnection()
@@ -3456,7 +3455,7 @@ def main(argv):
                 g = next((x for x in win.groups() if parts[1].lower() in (x["id"].lower(), x["name"].lower())), None)
                 if g:
                     win.swap(g["id"], "hotkey", parts[2] if len(parts) > 2 and parts[2] else None)
-            elif msg.startswith(b"mouse\t"):  # Musen (Tools\Musen): the gesture button's up (-1) / down (1)
+            elif msg.startswith(b"mouse\t"):  # Musen (optional companion): the gesture button's up (-1) / down (1)
                 try:
                     step = int(msg.split(b"\t", 1)[1])
                 except ValueError:

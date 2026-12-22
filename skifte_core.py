@@ -23,7 +23,7 @@ import uuid
 import winreg
 import xml.etree.ElementTree as ET
 from ctypes import wintypes as w
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import skifte_pages as pages
 
