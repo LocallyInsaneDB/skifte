@@ -161,6 +161,7 @@ Mice with haptics, such as the MX Master 4, can also give a tap when the switch 
 | `skifte plan NAME` | Show what a restore would do, without starting or moving anything |
 | `skifte restore NAME` | Restore a layout |
 | `skifte swap GROUP [ANIMATION]` | Switch a group, as its hotkey does |
+| `skifte check` | Show which Windows features Skifte can use on this PC |
 | `skifte show` / `skifte quit` | Bring up or close the running Skifte |
 
 Run these from the repository folder as `.\skifte.cmd …`, or add the folder to your `PATH`.

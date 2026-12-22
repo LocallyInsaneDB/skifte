@@ -9,6 +9,7 @@
   skifte restore NAME       restore NAME (starts missing apps, moves windows)
   skifte show | quit        bring up / close the running Skifte
   skifte swap GROUP [ANIM]  switch a group like its hotkey does (optionally with another animation, to try it)
+  skifte check              which of Windows' own services Skifte can use on this PC
 """
 import os
 import sys
@@ -75,6 +76,28 @@ def main(argv):
         print(f"{'Would place' if cmd == 'plan' else 'Placed'} {ok} of {total} windows")
         for i, why in failed.items():
             print(f"  {r.entries[i]['app']} - {r.entries[i]['title'][:40]}: {why}")
+    elif cmd == "check":
+        def pages_ok():
+            core.pages._uia()
+
+        def notifications_ok():
+            err = next((a.error for a in core.read_activity({}).values() if a.error), "")
+            if err:
+                raise OSError(err)
+
+        def desktops_ok():
+            if not core.desktops_movable():
+                raise OSError(core.desktops_why_not())
+
+        print(f"Python {sys.version.split()[0]}, Windows build {sys.getwindowsversion().build}, "
+              f"{len(core.list_screens())} screen(s)")
+        for what, test in (("Notifications and unread counts", notifications_ok),
+                           ("Moving windows between desktops", desktops_ok), ("Reading browser pages", pages_ok)):
+            try:
+                test()
+                print(f"  ok    {what}")
+            except Exception as ex:  # noqa: BLE001 - the point is to say what went wrong
+                print(f"  no    {what}: {type(ex).__name__}: {ex}")
     elif cmd in ("quit", "show", "swap"):
         from PySide6.QtCore import QCoreApplication
         from PySide6.QtNetwork import QLocalSocket
