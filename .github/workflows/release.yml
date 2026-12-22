@@ -89,8 +89,27 @@ jobs:
           path: Skifte-*.zip*
           if-no-files-found: error
 
-  draft:
+  # The build machine is Windows Server, where moving windows between desktops is not supported.
+  windows-11:
     needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Check the download on Windows 11
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download $env:GITHUB_RUN_ID --name download
+          Expand-Archive Skifte-*.zip .
+          $check = & Skifte/skifte-cli.exe check | Out-String
+          $check
+          if ($LASTEXITCODE -or $check -match '(?m)^  no ' -or $check -notmatch 'ok\s+Moving windows') { throw "check failed" }
+
+  draft:
+    needs: [build, windows-11]
     runs-on: ubuntu-latest
     permissions:
       contents: write
