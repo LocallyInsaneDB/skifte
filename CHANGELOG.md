@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
+- Ready-to-run download for Windows, no Python needed.
+- `skifte check` shows which Windows features Skifte can use.
 - Runs from any folder, with `setup.cmd` to install it.
 - Unit tests, and a script that regenerates the screenshots.
 

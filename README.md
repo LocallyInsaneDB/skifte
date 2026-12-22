@@ -49,35 +49,43 @@ Teams and Outlook both want a whole screen, and there is often one screen to spa
 
 ## Quick start
 
-**1. Get the code**
+**1. Download**
 
-```bat
-git clone https://github.com/LocallyInsaneDB/skifte.git
-cd skifte
-```
+Get `Skifte-…-windows-x64.zip` from the [latest release](https://github.com/LocallyInsaneDB/skifte/releases/latest).
+You don't need Python or administrator rights.
 
-**2. Run the setup once**
+**2. Unpack**
 
-```bat
-.\setup.cmd
-```
+Right-click the zip, choose **Extract All…**, and put the `Skifte` folder where you want to keep it. Keep its files
+together.
 
-It creates a Python environment in `%LOCALAPPDATA%\Skifte\venv` and installs the three packages in
-`requirements.txt`. It needs no administrator rights.
-
-**3. Start Skifte**
-
-```bat
-.\skifte.cmd
-```
+**3. Start `Skifte.exe`**
 
 **4. Press `Ctrl+Alt+Space`**
 
 Teams and Outlook are already set up as the first group. Closing the window keeps Skifte in the tray; quit it from the
 tray icon.
 
-> Skifte does not start with Windows. To start it from the desktop, make a shortcut to `skifte.cmd`. Setup puts an icon
-> for it at `%LOCALAPPDATA%\Skifte\skifte.ico`.
+> **Windows may say it protected your PC**, because the program is not signed. Check the download against its `.sha256`
+> file if you like, then choose **More info** and **Run anyway**. On a work computer, ask your IT department first.
+
+**Update:** quit Skifte and replace the folder. Your settings are kept in `%LOCALAPPDATA%\Skifte`.
+
+**Remove:** quit Skifte, then delete the folder and `%LOCALAPPDATA%\Skifte`.
+
+### Run from source
+
+With [Python](https://www.python.org/downloads/) 3.11 or newer:
+
+```bat
+git clone https://github.com/LocallyInsaneDB/skifte.git
+cd skifte
+.\setup.cmd
+.\skifte.cmd
+```
+
+`setup.cmd` creates a Python environment in `%LOCALAPPDATA%\Skifte\venv` and installs the packages in
+`requirements.txt`.
 
 ---
 
@@ -164,13 +172,14 @@ Mice with haptics, such as the MX Master 4, can also give a tap when the switch 
 | `skifte check` | Show which Windows features Skifte can use on this PC |
 | `skifte show` / `skifte quit` | Bring up or close the running Skifte |
 
-Run these from the repository folder as `.\skifte.cmd …`, or add the folder to your `PATH`.
+In the download, the command is `skifte-cli.exe`: `.\skifte-cli.exe screens`, for example. From source, use
+`.\skifte.cmd`.
 
 ---
 
 ## What it reads and stores
 
-Skifte's own code makes no network connections. Setup downloads its packages from PyPI.
+Skifte's own code makes no network connections. Running from source downloads packages from PyPI during setup.
 
 | Reads | Why |
 |---|---|
@@ -214,6 +223,7 @@ Switching and restoring real windows is checked by hand.
 ├─ skifte_pages.py           browser pages in layouts
 ├─ skifte_mouse.py           reads the gesture setup
 ├─ skifte_haptics.py         taps in haptic mice
+├─ packaging/                recipe and licenses for the download
 ├─ docs/images/              screenshots
 ├─ tests/                    unit tests
 └─ tools/make_screenshots.py regenerates the screenshots
@@ -241,11 +251,11 @@ changing the interface; it doesn't read your own windows or settings.
 ## Requirements
 
 - Windows 11
-- Python 3.11 or newer (developed on 3.12)
+- Python 3.11 or newer, only to run from source (developed on 3.12)
 - New Teams and new Outlook for the ready-made group; other apps work in groups you add
 
 ---
 
 ## License
 
-[MIT](LICENSE). Skifte is an independent project, not affiliated with Microsoft or Logitech.
+[MIT](LICENSE). The download also contains [third-party software](packaging/THIRD-PARTY.md) under its own licenses. Skifte is an independent project, not affiliated with Microsoft or Logitech.
