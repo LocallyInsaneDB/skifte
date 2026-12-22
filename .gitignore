@@ -11,3 +11,5 @@ venv/
 config.json
 layouts/
 /tool.json
+build/
+dist/

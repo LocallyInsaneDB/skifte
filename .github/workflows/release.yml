@@ -1,0 +1,107 @@
+name: Release
+
+# Started by hand: builds the download, checks that it runs, and leaves a DRAFT release for a person to publish.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, such as 1.0.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  PYTHONUTF8: "1"
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Check the version
+        run: if ($env:VERSION -notmatch '^\d+\.\d+\.\d+$') { throw "The version must look like 1.0.0" }
+
+      - name: Install and test
+        run: |
+          python -m pip install -r requirements.txt pyinstaller==6.22.3
+          if ($LASTEXITCODE) { exit 1 }
+          python -m unittest discover tests
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Build
+        run: |
+          $env:SKIFTE_VERSION = $env:VERSION
+          $env:SKIFTE_ICON = "$env:RUNNER_TEMP\skifte.ico"
+          python skifte_app.py --write-icon $env:SKIFTE_ICON
+          if ($LASTEXITCODE) { exit 1 }
+          pyinstaller --noconfirm packaging/skifte.spec
+          if ($LASTEXITCODE) { exit 1 }
+          $lic = New-Item -ItemType Directory dist/Skifte/licenses
+          Copy-Item LICENSE "$lic/LICENSE.txt"
+          Copy-Item packaging/THIRD-PARTY.md, packaging/licenses/*.txt $lic
+          $site = python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])"
+          Copy-Item "$(python -c 'import sys; print(sys.base_prefix)')/LICENSE.txt" "$lic/Python.txt"
+          Copy-Item "$site/comtypes-*.dist-info/licenses/LICENSE.txt" "$lic/comtypes.txt"
+          Copy-Item "$site/pyvda-*.dist-info/LICENSE.txt" "$lic/pyvda.txt"
+
+      - name: Check that the build runs
+        run: |
+          $cli = "dist/Skifte/skifte-cli.exe"
+          $check = & $cli check | Out-String
+          $check
+          if ($LASTEXITCODE -or $check -match 'ModuleNotFoundError|ImportError' -or $check -notmatch 'ok\s+Reading browser pages') { throw "check failed" }
+          & $cli screens
+          if ($LASTEXITCODE) { throw "screens failed" }
+          $app = Start-Process dist/Skifte/Skifte.exe -PassThru
+          Start-Sleep 12
+          Get-Content "$env:LOCALAPPDATA\Skifte\skifte.log"
+          if ($app.HasExited) { throw "Skifte.exe stopped by itself (exit code $($app.ExitCode))" }
+          & $cli show
+          if ($LASTEXITCODE) { throw "the window did not answer" }
+          & $cli quit
+          if (-not $app.WaitForExit(10000)) { throw "Skifte.exe did not quit" }
+
+      - name: Pack
+        run: |
+          $zip = "Skifte-$env:VERSION-windows-x64.zip"
+          Compress-Archive dist/Skifte $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/$zip.sha256", "$hash  $zip`n")
+          Get-Item $zip | Format-Table Name, Length
+          "$hash"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: download
+          path: Skifte-*.zip*
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name download
+          sha256sum --check Skifte-*.sha256
+          gh release create "v$VERSION" Skifte-* --draft --target "$GITHUB_SHA" --title "Skifte $VERSION" --generate-notes
