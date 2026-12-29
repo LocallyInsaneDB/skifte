@@ -2,7 +2,6 @@
 
   skifte screens            the screens Windows knows, with the names Skifte uses
   skifte windows            the windows a layout save would capture
-  skifte activity           Teams/Outlook activity as the pill sees it
   skifte layouts            saved layouts
   skifte save NAME          save the current windows as layout NAME
   skifte plan NAME          what a restore of NAME would do - starts and moves nothing
@@ -41,16 +40,6 @@ def main(argv):
             scr = core.screen_of_window(screens, x.hwnd)
             print(f"{x.app[:22]:22} {x.state:6} {('Screen %d' % scr.number) if scr else '?':9} "
                   f"{x.title[:48]:48} → {x.launch or '(can’t start)'}")
-    elif cmd == "activity":
-        seen = {a.key: core.filetime_now() - int(float(argv[1] if len(argv) > 1 else 8) * 3600 * 10_000_000)
-                for a in core.PAIR}
-        acts = core.read_activity(seen)
-        wins = core.list_app_windows()
-        for a in core.PAIR:
-            act, main_win = acts[a.key], core.find_main_window(a, wins)
-            print(f"{a.emoji} {a.name:8} badge={act.badge} glyph={act.glyph} toasts(last {argv[1] if len(argv) > 1 else 8}h)="
-                  f"{act.new_toasts} latest={time.strftime('%H:%M', time.localtime(act.last_time)) if act.last_time else '-'}"
-                  f" window={'%s %s' % (main_win.state, main_win.title[:40]) if main_win else 'none'} {act.error}")
     elif cmd == "layouts":
         for f in sorted(os.listdir(LAYOUTS)) if os.path.isdir(LAYOUTS) else []:
             lay = core.load_json(os.path.join(LAYOUTS, f), {})
@@ -80,19 +69,13 @@ def main(argv):
         def pages_ok():
             core.pages._uia()
 
-        def notifications_ok():
-            err = next((a.error for a in core.read_activity({}).values() if a.error), "")
-            if err:
-                raise OSError(err)
-
         def desktops_ok():
             if not core.desktops_movable():
                 raise OSError(core.desktops_why_not())
 
         print(f"Python {sys.version.split()[0]}, Windows build {sys.getwindowsversion().build}, "
               f"{len(core.list_screens())} screen(s)")
-        for what, test in (("Notifications and unread counts", notifications_ok),
-                           ("Moving windows between desktops", desktops_ok), ("Reading browser pages", pages_ok)):
+        for what, test in (("Moving windows between desktops", desktops_ok), ("Reading browser pages", pages_ok)):
             try:
                 test()
                 print(f"  ok    {what}")

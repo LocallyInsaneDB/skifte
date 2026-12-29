@@ -1,11 +1,9 @@
 """Skifte - groups of apps that share a screen, each group on its own hotkey (Teams and Outlook is the first),
-arrangements per app, a dynamic-island strip that shows new activity, and saved startup layouts you can bring
-back after a restart.
+arrangements per app, and saved startup layouts you can bring back after a restart.
 
 Window + tray app (PySide6). Start it with skifte.cmd (venv pythonw).
 Settings and layouts live in %LOCALAPPDATA%\\Skifte. Nothing starts with Windows: start it yourself, or pin a shortcut.
 """
-import copy
 import json
 import ctypes
 import logging
@@ -25,12 +23,10 @@ import skifte_pages as pages  # noqa: E402
 from skifte_arrange import FULL, ArrangeCanvas, ArrangeDialog, _seg, colour_for, describe  # noqa: E402
 from skifte_map import ScreenMap  # noqa: E402
 import skifte_mouse as mouse  # noqa: E402
-from skifte_island import Island, scale_of  # noqa: E402
-from skifte_islandpage import IslandPage, can_trigger, default_triggers  # noqa: E402
 from skifte_motion import SPEEDS, STYLES, SwitchCover  # noqa: E402
 from skifte_haptics import Haptics  # noqa: E402
 
-from PySide6.QtCore import QFileInfo, QPoint, QRectF, QSize, Qt, QTimer, Signal  # noqa: E402
+from PySide6.QtCore import QFileInfo, QRectF, QSize, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QKeySequence,  # noqa: E402
                            QLinearGradient, QPainter, QPalette, QPen, QPixmap)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket  # noqa: E402
@@ -45,13 +41,10 @@ log = logging.getLogger("skifte")
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Skifte")
 LAYOUTS = os.path.join(DATA, "layouts")
 CONFIG = os.path.join(DATA, "config.json")
-DEFAULTS = {"island_screen": None, "island_pos": None, "screen": None, "hotkey": "Ctrl+Alt+Space", "pill": True, "pill_only_new": False, "pill_pos": None,
-            "layout": "Startup", "start_missing": True, "front": "teams", "told_tray": False,
+DEFAULTS = {"screen": None, "hotkey": "Ctrl+Alt+Space", "layout": "Startup", "start_missing": True, "front": "teams", "told_tray": False,
             "sizes": {"teams": {"mode": "max"}, "outlook": {"mode": "max"}},
             "keep_focus": True, "anim": "glide", "anim_speed": "normal", "groups": None, "apps": {},
-            "mouse": True, "mouse_up": "Ctrl+Alt+Shift+PgUp", "mouse_down": "Ctrl+Alt+Shift+PgDown", "mouse_else": True,
-            # the island: size, seconds it stays open for news, opens on switches, {app: {show, on, says}}, extra apps
-            "island_size": "normal", "island_hold": 5, "island_on_switch": True, "island_watch": {}, "island_extra": []}
+            "mouse": True, "mouse_up": "Ctrl+Alt+Shift+PgUp", "mouse_down": "Ctrl+Alt+Shift+PgDown", "mouse_else": True}
 PAIR = {a.key: a for a in core.PAIR}
 
 # The palette.
@@ -117,9 +110,7 @@ QListWidget::item {{ padding: 5px 4px; }}
 QListWidget::item:selected {{ background: #DADDD6; color: {GRAPHITE}; }}
 QFrame#chip {{ background: {GROUND}; border: 1px solid {RULE}; border-radius: 8px; }}
 QFrame#chip:hover {{ border-color: {GRAPHITE}; }}
-QFrame#chipnew {{ background: {GROUND}; border: 1px solid {INK_RED}; border-radius: 8px; }}
 QLabel#chipname {{ font-weight: 600; }}
-QLabel#count {{ color: {INK_RED}; font-weight: 700; }}
 QPushButton#hotkey {{ font-family: {DISPLAY}; font-size: 11pt; background: {GROUND}; border: 2px solid {GRAPHITE}; }}
 QPushButton#trig {{ background: {PAPER}; border: 1px solid {RULE}; border-radius: 12px; padding: 3px 11px; font-weight: 600; font-size: 9pt; color: {SLATE}; }}
 QPushButton#trig:hover {{ border-color: {GRAPHITE}; }}
@@ -134,8 +125,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 """
 
 
-def make_icon(dot=False):
-    """Two stacked windows on a graphite tile - green behind, paper in front; dot = something new."""
+def make_icon():
+    """Two stacked windows on a graphite tile - green behind, paper in front."""
     icon = QIcon()
     for s in (16, 20, 24, 32, 40, 48, 64, 128, 256):
         pm = QPixmap(s, s)
@@ -154,10 +145,6 @@ def make_icon(dot=False):
         p.setPen(QPen(QColor(GRAPHITE), max(1.0, s * 0.045)))
         p.setBrush(QColor(PAPER))
         p.drawRoundedRect(QRectF(s * 0.20, s * 0.40, s * 0.46, s * 0.40), s * 0.07, s * 0.07)
-        if dot:
-            p.setPen(QPen(QColor(GRAPHITE), max(1.0, s * 0.04)))
-            p.setBrush(QColor(ALERT))
-            p.drawEllipse(QRectF(s * 0.60, s * 0.02, s * 0.38, s * 0.38))
         p.end()
         icon.addPixmap(pm)
     return icon
@@ -169,29 +156,16 @@ def layout_path(name):
 
 
 # ---- the global hotkey: RegisterHotKey on a window that is never shown ---------------------------------
-# The same window also hears the taskbar's news (RegisterShellHookWindow - the documented way a taskbar learns
-# that a window flashes for attention; no hook into other programs, nothing watches input).
-HSHELL_FLASH = 0x8006
 
 
 class HotkeyHost(QWidget):
     pressed = Signal(int)
-    flashed = Signal(int)  # a window's taskbar button started flashing
 
     def __init__(self):
         super().__init__(None, Qt.Tool)
         self.setAttribute(Qt.WA_DontShowOnScreen)
-        self.shell_on = self.shell_seen = False  # set before the window exists: making it already sends messages
-        self.shell_msg = 0
         self.active = {}
         self.hwnd = int(self.winId())
-        self.shell_msg = core.user32.RegisterWindowMessageW("SHELLHOOK")
-        self.shell_on = bool(self.shell_msg and core.user32.RegisterShellHookWindow(self.hwnd))
-
-    def stop_shell(self):
-        if self.shell_on:
-            core.user32.DeregisterShellHookWindow(self.hwnd)
-            self.shell_on = False
 
     def register(self, hid, text):
         self.unregister(hid)
@@ -213,24 +187,14 @@ class HotkeyHost(QWidget):
             if msg.message == core.WM_HOTKEY:
                 self.pressed.emit(int(msg.wParam))
                 return True, 0
-            if self.shell_on and msg.message == self.shell_msg:
-                if not self.shell_seen:
-                    self.shell_seen = True
-                    log.info("taskbar news is arriving (first: code %#x)", int(msg.wParam))
-                if int(msg.wParam) == HSHELL_FLASH and msg.lParam:
-                    self.flashed.emit(int(msg.lParam))
-                return False, 0
         except (TypeError, ValueError):
             pass
         return False, 0
 
 
-# ---- the island (dynamic-island style notifications + switch strip) lives in skifte_island.py ----------
-
-
 # ---- one app in a group card ---------------------------------------------------------------------------------
 class AppChip(QFrame):
-    """Icon, name and what's new. Click it to bring the app up."""
+    """Icon, name and whether it's open. Click it to bring the app up."""
 
     def __init__(self, app, on_show, pix=None):
         super().__init__()
@@ -255,9 +219,6 @@ class AppChip(QFrame):
         self.status = QLabel("")
         self.status.setObjectName("sub")
         lay.addWidget(self.status, 1)
-        self.count = QLabel("")
-        self.count.setObjectName("count")
-        lay.addWidget(self.count)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -266,14 +227,8 @@ class AppChip(QFrame):
     def set_size(self, text):
         self.setToolTip(f"{text}\nClick to bring it up")
 
-    def set_state(self, text, new, running):
-        self.status.setText(text)
-        self.count.setText("●" if new else "")
-        name = "chipnew" if new else "chip"
-        if self.objectName() != name:
-            self.setObjectName(name)
-            self.style().unpolish(self)
-            self.style().polish(self)
+    def set_state(self, running):
+        self.status.setText("" if running else "Not open")
 
 
 INK_AMBER = "#9A6200"   # "being worked on", readable on the paper colour
@@ -1067,33 +1022,22 @@ class Main(QWidget):
         self.app_pix = {k: self.load_app_pixmap(a) for k, a in self.apps.items()}
         self.setObjectName("root")
         self.setWindowTitle("Skifte")
-        self.icon_plain, self.icon_dot = make_icon(False), make_icon(True)
+        self.icon_plain = make_icon()
         self.setWindowIcon(self.icon_plain)
         self.resize(940, 860)
         self.my_pid = os.getpid()
         self.screens = core.list_screens()
         self.mains = {k: 0 for k in self.apps}
-        self.seen = {k: core.filetime_now() for k in self.apps}
-        self.acts = {k: core.Activity(running=False) for k in self.apps}
         self.pending = None
         self.restorer = None
         self.layout_data = None
         self.quitting = False
         self.ticks = 0
         self.overlays = []
-        self.tray_state = None
-        self.prev_acts = None
         self.queued = None
         self.cards = {}
         self.hk_ids = {}
         self.editing = None
-        self.senders = core.notification_senders()  # apps Windows keeps notifications for
-        self.notes = {}      # key -> (what, FILETIME, kind): Skifte's own news (asked for attention, title changed)
-        self.titles = {}     # key -> (hwnd, title) for the title-changes trigger
-        self.last_h = {}     # key -> the window it had, to notice it closing
-        self.event_at = {}   # (key, kind) -> time, so one thing doesn't open the island over and over
-        self.news_at = 0.0
-        self.trying_until = 0.0
         self.cover = SwitchCover()
         self.haptics = Haptics()  # the tap in the mouse when the gesture switches
         if self.cfg.get("mouse_tap", True):
@@ -1101,13 +1045,6 @@ class Main(QWidget):
 
         self.hk = HotkeyHost()
         self.hk.pressed.connect(self.on_hotkey)
-        self.hk.flashed.connect(self.window_flashed)
-        self.pill = Island()
-        self.pill.icons = self.app_pix_ok()
-        self.pill.set_scale(scale_of(self.cfg.get("island_size", "normal")))
-        self.pill.clicked.connect(lambda k: self.show_app(k))
-        self.pill.menu_requested.connect(self.pill_menu)
-        self.pill.moved.connect(self.pill_moved)
 
         self.hk_cancel = QTimer(self, singleShot=True, interval=12000, timeout=self.cancel_hotkey_edit)
         self.mouse_state = {}
@@ -1116,21 +1053,15 @@ class Main(QWidget):
         self.register_hotkeys()
         self.refresh_mouse_status()
         self.refresh_windows()
-        self.poll_activity()
 
         self.fast = QTimer(self, interval=1000, timeout=self.tick)
         self.fast.start()
-        self.slow = QTimer(self, interval=3000, timeout=self.poll_activity)
-        self.slow.start()
         self.rtimer = QTimer(self, interval=900, timeout=self.restore_step)
         app = QGuiApplication.instance()
         for sig in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
             sig.connect(lambda *_: QTimer.singleShot(1500, self.screens_changed))
         log.info("started; groups: %s", "; ".join(f"{g['name']} ({g['hotkey']}) on {self.target_screen(g).label()}"
                                                   for g in self.groups()) or "none")
-        log.info("island watches: %s; attention from the taskbar: %s",
-                 ", ".join(f"{self.apps[k].name} ({'+'.join(self.watch(k)['on']) or 'nothing'})" for k in self.island_keys())
-                 or "nothing", "yes" if self.hk.shell_on else "NOT available")
 
     # ---------- groups ----------
     def migrate(self):
@@ -1218,7 +1149,7 @@ class Main(QWidget):
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(0)
         self.seg = QButtonGroup(self)
-        for i, label in enumerate(("Groups", "Startup layout", "Island", "Settings")):
+        for i, label in enumerate(("Groups", "Startup layout", "Settings")):
             b = QPushButton(label)
             b.setObjectName("seg")
             b.setCheckable(True)
@@ -1232,8 +1163,6 @@ class Main(QWidget):
         self.pages = QStackedWidget()
         self.pages.addWidget(self.build_groups_page())
         self.pages.addWidget(self.build_layout_page())
-        self.island_page = IslandPage(self)
-        self.pages.addWidget(self.island_page)
         self.pages.addWidget(self.build_settings_page())
         self.seg.idClicked.connect(self.pages.setCurrentIndex)
         root.addWidget(self.pages, 1)
@@ -1621,27 +1550,18 @@ class Main(QWidget):
         """After a group was added, changed or removed."""
         for k in self.apps:
             self.mains.setdefault(k, 0)
-            self.seen.setdefault(k, core.filetime_now())
-            self.acts.setdefault(k, core.Activity(running=False))
             if k not in self.app_pix:
                 self.app_pix[k] = self.load_app_pixmap(self.apps[k])
-        self.pill.icons = self.app_pix_ok()
         self.build_cards()
         self.register_hotkeys()
         self.refresh_mouse_status()
         self.fill_tray_menu()
         self.refresh_windows()
-        self.island_page.rebuild_rows()
-        self.poll_activity()
 
     # ---------- config ----------
     def set_cfg(self, key, value):
         self.cfg[key] = value
         self.save()
-        if key == "island_size":
-            self.pill.set_scale(scale_of(value))
-        if key.startswith(("pill", "island")):
-            self.place_pill()
 
     # ---------- screens ----------
     def target_screen(self, g):
@@ -1673,10 +1593,8 @@ class Main(QWidget):
             c = self.cards.get(g["id"])
             if c:
                 c.map.set_screens(self.screens, self.target_screen(g).id)
-        self.fill_island_box()
         self.update_arrange_views()
         self.fill_tree()
-        self.place_pill()
 
     def cover_area(self, region, fallback):
         """(area, Qt geometry, how many screens) for a cover over these rects. Windows on two screens need it on
@@ -1759,7 +1677,6 @@ class Main(QWidget):
                     if k in (self.cfg.get("apps") or {}):
                         self.cfg["apps"][k]["hwnd"] = m.hwnd
         self.find_missing_icons(wins)
-        self.notice_closed()
         order = {x.hwnd: i for i, x in enumerate(wins) if x.state != "min"}  # top of the stack first
         for g in self.groups():
             tgt = self.target_screen(g)
@@ -1771,6 +1688,7 @@ class Main(QWidget):
                         best = k
             if best:
                 g["front"] = best
+        self.update_views()
 
     def tick(self):
         self.ticks += 1
@@ -1780,16 +1698,10 @@ class Main(QWidget):
             exe = os.path.basename(core._process_info(pid)[0]).lower() if pid != self.my_pid else ""
             for k, app in self.apps.items():
                 if exe and exe in app.exes:
-                    # you're looking at it: whatever came in is seen (one picked window: only that window)
-                    if not self.single(k) or fg in {self.mains.get(k), app.hwnd}:
-                        self.seen[k] = core.filetime_now()
-                        if self.notes.pop(k, None):
-                            self.poll_activity()
                     if fg == self.mains.get(k):
                         for g in self.groups():
                             if k in g["apps"]:
                                 g["front"] = k
-        self.watch_titles(fg)
         if self.ticks % 4 == 0:
             self.refresh_windows()
         if self.ticks % 600 == 0:
@@ -1805,7 +1717,6 @@ class Main(QWidget):
             elif time.time() > deadline:
                 self.pending = None
                 self.notify(f"{self.apps[key].name} didn't open a window in time.")
-        self.place_pill()
 
     def on_hotkey(self, hid):
         if hid in (HK_MOUSE_UP, HK_MOUSE_DOWN):
@@ -1915,11 +1826,7 @@ class Main(QWidget):
                                                  direction=direction):
             move()
             self.switch_done()
-        if self.cfg.get("island_on_switch", True) and self.watch(key)["show"]:
-            self.pill.flash([{"key": key, "emoji": app.emoji, "title": app.name, "count": self.news_of(key)[0],
-                              "sub": "Switched"}], 2.6)
         g["front"] = key
-        self.seen[key] = core.filetime_now()
         self.update_views()
 
     def toggle_group(self, g, via="hotkey", style=None, direction=None, force_show=False, front=None):
@@ -2014,15 +1921,7 @@ class Main(QWidget):
                 ([f"{n_screens} screens"] if n_screens > 1 else []) + \
                 (["not animated"] if style != "none" and not animated else [])
         log.info("%s: %s%s", g["name"], "hidden" if hide else "shown", f" ({', '.join(notes)})" if notes else "")
-        lines = [{"key": k, "emoji": self.apps[k].emoji, "title": self.apps[k].name,
-                  "count": self.news_of(k)[0], "sub": "Hidden" if hide else "Shown"}
-                 for k in reversed(order) if self.watch(k)["show"]][:3]
-        if lines and self.cfg.get("island_on_switch", True):
-            self.pill.flash(lines, 2.0)
         g["front"] = front
-        if not hide:
-            for k in order:
-                self.seen[k] = core.filetime_now()
         self.update_views()
 
     def switch_done(self):
@@ -2141,11 +2040,8 @@ class Main(QWidget):
                 found = True
                 log.info("found the icon for %s", app.name)
         if found:
-            self.pill.icons = self.app_pix_ok()
             self.build_cards()
             self.fill_tray_menu()
-            if hasattr(self, "island_page"):
-                self.island_page.rebuild_rows()
 
     def app_pix_ok(self):
         return {k: p for k, p in self.app_pix.items() if p}
@@ -2346,9 +2242,7 @@ class Main(QWidget):
         self.try_scene(gid, scenes[chosen], chosen)
         self.notify(f"Saved - {g['name']} uses these arrangements now.")
 
-    # ---------- activity ----------
-    # What the island watches: every app in a group plus any extra ones, each with show / on (what makes the
-    # island open up) / says (words a notification or title must have). Kept in cfg.island_watch.
+    # ---------- which apps, and are they open ----------
     def group_keys(self):
         keys = []
         for g in self.groups():
@@ -2356,30 +2250,6 @@ class Main(QWidget):
                 if k in self.apps and k not in keys:
                     keys.append(k)
         return keys
-
-    def watch_keys(self):
-        keys = self.group_keys()
-        return keys + [k for k in (self.cfg.get("island_extra") or []) if k in self.apps and k not in keys]
-
-    def watch(self, k):
-        d = (self.cfg.get("island_watch") or {}).get(k) or {}
-        app = self.apps[k]
-        on = d.get("on")
-        on = default_triggers(app, self.senders) if on is None else [c for c in on if can_trigger(app, c, self.senders)]
-        return {"show": d.get("show", True), "on": on, "says": d.get("says", "")}
-
-    def set_watch(self, k, **changes):
-        cur = self.watch(k)
-        cur.update(changes)
-        self.cfg.setdefault("island_watch", {})[k] = cur
-        self.save()
-        log.info("island: %s - %s", self.apps[k].name, "not watched" if not cur["show"] else
-                 f"opens for {', '.join(cur['on']) or 'nothing'}" + (f", only if it says {cur['says']!r}" if cur["says"] else ""))
-        self.poll_activity()
-
-    def group_label(self, k):
-        names = [g["name"] for g in self.groups() if k in g["apps"]]
-        return " · ".join(names) if names else "not in a group"
 
     def single(self, k):
         a = self.apps[k]
@@ -2393,293 +2263,13 @@ class Main(QWidget):
         a = self.apps.get(k)
         return a.hwnd if a and self.single(k) and a.hwnd and core.user32.IsWindow(a.hwnd) else 0
 
-    def island_keys(self):
-        return [k for k in self.watch_keys() if self.watch(k)["show"]]
-
-    def news_of(self, k):
-        """(count, anything new) for the island - only what this app's triggers ask for."""
-        a, on = self.acts.get(k) or core.Activity(running=False), self.watch(k)["on"]
-        count = (a.badge if "badge" in on else 0) or (a.new_toasts if "toast" in on else 0)
-        return count, bool(count or (a.glyph and "badge" in on) or a.note)
-
-    def poll_activity(self):
-        says = {k: self.watch(k)["says"] for k in self.apps if self.watch(k)["says"]}
-        self.acts = core.read_activity(self.seen, list(self.apps.values()), says)
-        for k in self.apps:
-            self.acts[k].running = bool(self.alive_h(k))
-            if self.acts[k].error:
-                log.warning("activity read: %s", self.acts[k].error)
-            n = self.notes.get(k)
-            if n and n[1] > self.seen.get(k, 0):
-                self.acts[k].note = n[0]
-        if self.prev_acts is not None:  # not on the first read: only news since Skifte started counts
-            lines = []
-            for k in self.island_keys():
-                app, on = self.apps[k], self.watch(k)["on"]
-                a, b = self.acts[k], self.prev_acts.get(k)
-                if not b:
-                    continue
-                if "badge" in on and a.badge > b.badge:
-                    n = a.badge - b.badge
-                    lines.append({"key": k, "emoji": app.emoji, "title": app.name, "count": a.badge,
-                                  "sub": "New message" if n == 1 else f"{n} new messages"})
-                elif "toast" in on and a.new_toasts > b.new_toasts:
-                    lines.append({"key": k, "emoji": app.emoji, "count": a.count,
-                                  "title": "New mail" if k == "outlook" else app.name,
-                                  "sub": a.last_text or f"{a.new_toasts} new"})
-            if lines:
-                self.news(lines)
-        self.prev_acts = {k: copy.copy(a) for k, a in self.acts.items()}
-        self.update_views()
-
-    def news(self, lines):
-        """Open the island with these - joining what it's showing if that came in just now."""
-        if self.pill.mode == "flash" and time.time() - self.news_at < 2.0:
-            keep = [ln for ln in self.pill.lines if ln["key"] not in {x["key"] for x in lines}]
-            lines = (lines + keep)[:3]
-        self.news_at = time.time()
-        self.pill.flash(lines[:3], float(self.cfg.get("island_hold", 5)))
-        self.place_pill()
-
-    def window_event(self, k, kind, text):
-        """Skifte's own news about an app's window: it asked for attention, its title changed, it closed."""
-        now = time.time()
-        if now - self.event_at.get((k, kind), 0) < 8:
-            return
-        self.event_at[(k, kind)] = now
-        app = self.apps[k]
-        log.info("island: %s - %s (%s)", app.name, text, kind)
-        if kind == "closed":
-            self.notes.pop(k, None)
-        else:
-            self.notes[k] = (text, core.filetime_now(), kind)
-        self.news([{"key": k, "emoji": app.emoji, "title": app.name, "count": 0, "sub": text}])
-        self.poll_activity()
-
-    def key_for_window(self, h):
-        """Which watched app a window is: a picked window by its handle, a whole program by its file."""
-        keys = self.island_keys()
-        for k in keys:
-            if h in {self.mains.get(k), self.apps[k].hwnd} and self.single(k):
-                return k
-        exe = os.path.basename(core.window_exe(h)).lower()
-        for k in keys:
-            a = self.apps[k]
-            if not self.single(k) and exe and exe in a.exes:
-                return k
-        return None
-
-    def window_flashed(self, h):
-        k = self.key_for_window(h)
-        log.info("flash: %s -> %s", os.path.basename(core.window_exe(h)) or "?", self.apps[k].name if k else "not watched")
-        if not k or "flash" not in self.watch(k)["on"] or core.foreground_window() == h:
-            return
-        if (self.notes.get(k) or ("", 0, ""))[2] == "flash":
-            return  # still flashing from before and you haven't looked yet: once is enough
-        self.window_event(k, "flash", "Wants your attention")
-
-    def watch_titles(self, fg):
-        """The title-changes trigger: once a second, the watched windows' titles (not while you're in it)."""
-        for k in self.island_keys():
-            w_ = self.watch(k)
-            if "title" not in w_["on"]:
-                self.titles.pop(k, None)
-                continue
-            h = self.alive_h(k)
-            t = core.window_title(h) if h else ""
-            prev = self.titles.get(k)
-            self.titles[k] = (h, t)
-            if not (prev and h and prev[0] == h and t and prev[1] != t) or h == fg:
-                continue
-            if core.says_any(t, w_["says"]):
-                self.window_event(k, "title", core.title_change(prev[1], t))
-
-    def notice_closed(self):
-        """The closes trigger: the window it had is gone - really gone, not just on another desktop."""
-        for k in self.watch_keys():
-            cur, prev = self.alive_h(k), self.last_h.get(k, 0)
-            if prev and not cur and not core.user32.IsWindow(prev):
-                self.last_h[k] = 0
-                w_ = self.watch(k)
-                if w_["show"] and "closed" in w_["on"]:
-                    self.window_event(k, "closed", "Closed")
-                continue
-            if cur:
-                self.last_h[k] = cur
-
-    def act_text(self, k):
-        a = self.acts[k]
-        if not a.running:
-            return "Not open"
-        if a.badge:
-            return f"{a.badge} unread"
-        if a.glyph:
-            return "Something new"
-        if a.new_toasts:
-            t = time.strftime("%H:%M", time.localtime(a.last_time))
-            what = f" - {a.last_text}" if a.last_text else ""
-            return f"{a.new_toasts} new since you last looked · latest {t}{what}"
-        if a.note:
-            return a.note
-        return "Nothing new" if self.apps[k].aumid else "Open"
-
-    def island_text(self, k):
-        a = self.acts[k]
-        if not a.running:
-            return "Not open"
-        if a.badge:
-            return f"{a.badge} unread"
-        if a.new_toasts:
-            return f"{a.new_toasts} new" + (f" · {a.last_text}" if a.last_text else "")
-        if a.note:
-            return a.note
-        return "Something new" if a.glyph else "Nothing new"
-
-    def island_items(self):
-        fronts = {g.get("front") for g in self.groups()}
-        items = []
-        for k in self.island_keys():
-            app, a = self.apps[k], self.acts.get(k) or core.Activity(running=False)
-            count, new = self.news_of(k)
-            items.append({"key": k, "emoji": app.emoji, "count": count, "new": new, "front": k in fronts,
-                          "note": bool(a.note), "tip": f"{app.name}: {self.act_text(k)}"})
-        return items
-
-    def try_island(self, lines):
-        """The Island page's "Try it on the screen": the real island with the examples, even if it's set to hide."""
-        hold = float(self.cfg.get("island_hold", 5))
-        self.trying_until = time.time() + hold + 0.6
-        self.place_pill()
-        self.pill.flash(lines, hold)
-        QTimer.singleShot(int(hold * 1000) + 700, self.place_pill)
-
-    def extra_candidates(self):
-        """Open apps that aren't watched yet (for "Watch another app")."""
-        have, out = set(self.watch_keys()), []
-        for key, app, pix, detail in self.candidates():
-            if key not in have:
-                out.append((key, app, pix, detail))
-        return out
-
-    def add_extra(self, key, app):
-        self.apps.setdefault(key, app)
-        if key not in {a.key for a in core.PAIR}:
-            self.cfg.setdefault("apps", {})[key] = self.apps[key].as_json()
-        extra = self.cfg.setdefault("island_extra", [])
-        if key not in extra:
-            extra.append(key)
-        self.save()
-        log.info("island: watching %s too", self.apps[key].name)
-        self.rebuild()
-
-    def remove_extra(self, key):
-        self.cfg["island_extra"] = [k for k in (self.cfg.get("island_extra") or []) if k != key]
-        (self.cfg.get("island_watch") or {}).pop(key, None)
-        if not self.group_of(key):
-            (self.cfg.get("apps") or {}).pop(key, None)
-        self.save()
-        log.info("island: stopped watching %s", self.apps[key].name)
-        self.rebuild()
-
     def update_views(self):
         for g in self.groups():
             c = self.cards.get(g["id"])
             if not c:
                 continue
             for k, r in c.rows.items():
-                a = self.acts.get(k) or core.Activity(running=False)
-                r.set_state(self.island_text(k), a.has_new, a.running)
-        items = self.island_items()
-        status = [{"key": it["key"], "emoji": it["emoji"], "title": self.apps[it["key"]].name, "count": it["count"],
-                   "sub": self.island_text(it["key"])} for it in items]
-        self.pill.set_items(items, status)
-        if hasattr(self, "island_page"):
-            self.island_page.refresh_preview()
-        anything = any(it["new"] for it in items)
-        tip = "Skifte - " + "  ".join(f"{self.apps[it['key']].name} {it['count'] or ('•' if it['new'] else '–')}"
-                                       for it in items)
-        state = (anything, tip)
-        if state != self.tray_state:
-            self.tray_state = state
-            self.tray.setIcon(self.icon_dot if anything else self.icon_plain)
-            self.tray.setToolTip(tip[:127])
-        self.place_pill()
-
-    # ---------- island ----------
-    def island_screen(self):
-        sid = self.cfg.get("island_screen")
-        s = next((x for x in self.screens if x.id == sid), None) if sid else None
-        return s or next((x for x in self.screens if x.primary), self.screens[0])
-
-    def fill_island_box(self):
-        cur = self.island_screen()
-        self.island_box.blockSignals(True)
-        self.island_box.clear()
-        for s in self.screens:
-            self.island_box.addItem(s.label(), s.id)
-            if s.id == cur.id:
-                self.island_box.setCurrentIndex(self.island_box.count() - 1)
-        self.island_box.blockSignals(False)
-
-    def island_screen_picked(self, i):
-        sid = self.island_box.itemData(i)
-        if sid:
-            self.cfg["island_pos"] = None
-            self.set_cfg("island_screen", sid)
-
-    def place_pill(self):
-        show = bool(self.cfg["pill"]) and any(self.alive_h(k) for k in self.island_keys())
-        if show and self.cfg["pill_only_new"]:
-            show = any(self.news_of(k)[1] for k in self.island_keys()) or self.pill.is_open()
-        if time.time() < self.trying_until:
-            show = True
-        scr = self.island_screen()
-        if show and self.fullscreen_on(scr):
-            show = False
-        if not show:
-            if self.pill.isVisible():
-                self.pill.hide()
-            return
-        if self.pill.dragging:
-            return
-        g = self.qscreen_for(scr).geometry()
-        pos = self.cfg.get("island_pos")
-        cx = g.x() + int((pos[0] if pos else 0.5) * g.width())
-        top = g.y() + (int(pos[1] * g.height()) if pos else 6)
-        cx = max(g.x() + 60, min(cx, g.x() + g.width() - 60))
-        top = max(g.y(), min(top, g.y() + g.height() - 40))
-        self.pill.set_anchor(QPoint(cx, top))
-        if not self.pill.isVisible():
-            self.pill.show()
-            self.pill.raise_()
-
-    def fullscreen_on(self, s):
-        """A slideshow or full-screen video on that screen: get out of the way."""
-        fg = core.foreground_window()
-        if not fg or core.window_pid(fg) == self.my_pid or core.user32.IsZoomed(fg):
-            return False
-        cls = core._text(fg, core.user32.GetClassNameW, 256)
-        if cls in ("Progman", "WorkerW"):
-            return False
-        r = core.window_rect(fg)
-        return r[0] <= s.rect[0] and r[1] <= s.rect[1] and r[2] >= s.rect[2] and r[3] >= s.rect[3]
-
-    def pill_moved(self):
-        """Dropped somewhere: remember the screen it's on and where on it (top-centre of the island)."""
-        a = self.pill.anchor
-        qs = QGuiApplication.screenAt(a) or self.qscreen_for(self.island_screen())
-        g = qs.geometry()
-        scr = next((s for s in self.screens if (s.rect[0], s.rect[1]) == (g.x(), g.y())), self.island_screen())
-        self.cfg["island_screen"] = scr.id
-        self.set_cfg("island_pos", [(a.x() - g.x()) / g.width(), (a.y() - g.y()) / g.height()])
-        self.fill_island_box()
-
-    def pill_menu(self, at):
-        m = QMenu()
-        m.addAction("Open Skifte", lambda *_: self.open_window())
-        m.addAction("Put the island back", lambda *_: self.set_cfg("island_pos", None))
-        m.addAction("Hide the island", lambda *_: (self.set_cfg("pill", False), self.island_page.sync_show()))
-        m.exec(at)
+                r.set_state(bool(self.alive_h(k)))
 
     # ---------- hotkeys ----------
     def register_hotkeys(self):
@@ -3360,7 +2950,7 @@ class Main(QWidget):
         self.hide()
         if not self.cfg.get("told_tray"):
             self.tray.showMessage("Skifte is still running",
-                                  "The hotkeys and the island keep working. Quit from the tray icon.", self.icon_plain, 5000)
+                                  "The hotkeys keep working. Quit from the tray icon.", self.icon_plain, 5000)
             self.set_cfg("told_tray", True)
 
     def quit(self):
@@ -3369,9 +2959,7 @@ class Main(QWidget):
             self.server.close()  # a Skifte started right now must not hand over to this one
         for hid in list(self.hk.active):
             self.hk.unregister(hid)
-        self.hk.stop_shell()
         core.save_json(CONFIG, self.cfg)
-        self.pill.close()
         self.tray.hide()
         log.info("quit")
         QApplication.instance().quit()

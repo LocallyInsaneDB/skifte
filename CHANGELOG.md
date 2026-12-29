@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Removed the island, its settings page, the unread and attention indicators, and `skifte activity`.
+  Skifte no longer reads the Windows notification database.
+
 ## 1.0.0
 
 - Ready-to-run download for Windows, no Python needed.

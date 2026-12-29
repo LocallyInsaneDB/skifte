@@ -1,8 +1,8 @@
-"""Makes the README's pictures: the real windows, filled with made-up screens, apps and activity.
+"""Makes the README's pictures: the real windows, filled with made-up screens and apps.
 
     %LOCALAPPDATA%\\Skifte\\venv\\Scripts\\python.exe tools\\make_screenshots.py
 
-Nothing appears on the screen, no hotkeys are registered, and your own settings, windows and notifications are
+Nothing appears on the screen, no hotkeys are registered, and your own settings and windows are
 not read: it runs on a temporary data folder with the Windows calls swapped for samples.
 """
 import logging
@@ -46,20 +46,12 @@ def overlap(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
-def activity(_seen, apps=core.PAIR, says=None):
-    out = {a.key: core.Activity() for a in apps}
-    out["teams"].badge = 3
-    return out
-
-
 core.list_screens = lambda: list(SCREENS)
 core.list_app_windows = lambda *a, **k: list(WINDOWS)
 core.screen_of_rect = lambda screens, rect: max(screens, key=lambda s: overlap(s.rect, rect))
 core.screen_of_window = lambda screens, h: core.screen_of_rect(screens, next(x.rect for x in WINDOWS if x.hwnd == h))
 core.list_desktops = lambda: (list(DESKTOPS), "d1")
 core.foreground_window = lambda: 0
-core.read_activity = activity
-core.notification_senders = lambda: {a.aumid for a in core.PAIR}
 core.pages.capture = lambda *a, **k: None
 mouse.gesture_status = lambda *a: {"found": True, "device": "MX Master", "preset": "Custom gesture", "up": "", "down": "",
                                    "up_ok": True, "down_ok": True, "ok": True, "error": ""}
@@ -71,7 +63,6 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
 
 sk.HotkeyHost.register = lambda self, hid, text: ""
 sk.HotkeyHost.unregister = lambda self, hid: None
-sk.Main.place_pill = lambda self: None  # the real island stays off the screen
 QSystemTrayIcon.show = lambda self: None
 
 
@@ -119,15 +110,13 @@ def main():
     sk.style_app(app)
     main_win = sk.Main()
     main_win.fast.stop()
-    main_win.slow.stop()
-    for i, name in enumerate(("groups", "startup-layout", "island")):
+    for i, name in enumerate(("groups", "startup-layout")):
         main_win.seg.button(i).setChecked(True)
         main_win.pages.setCurrentIndex(i)
         shoot(app, main_win, name)
     g = main_win.groups()[0]
     dlg = sk.GroupSettings(main_win, g, main_win.candidates(tuple(g["apps"])), list(WINDOWS), "arrange", None)
     shoot(app, dlg, "arrange")
-    main_win.hk.stop_shell()
     for top in QApplication.topLevelWidgets():  # in this order: Qt crashes if the app object goes first
         if shiboken6.isValid(top):
             shiboken6.delete(top)

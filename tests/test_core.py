@@ -43,17 +43,6 @@ class Placement(unittest.TestCase):
         self.assertLessEqual(b, 1040 + 24)
 
 
-class Text(unittest.TestCase):
-    def test_title_change(self):
-        self.assertEqual(core.title_change("PC-1 - Remote - Connected", "PC-1 - Remote - Disconnected"),
-                         "Connected → Disconnected")
-
-    def test_word_filter(self):
-        self.assertTrue(core.says_any("This is URGENT", "urgent, Anna"))
-        self.assertFalse(core.says_any("Lunch?", "urgent, Anna"))
-        self.assertTrue(core.says_any("anything", ""))
-
-
 class Pages(unittest.TestCase):
     def test_addresses(self):
         self.assertEqual(pages.clean_url("example.com/x"), "https://example.com/x")

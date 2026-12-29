@@ -1,5 +1,5 @@
 @echo off
-rem skifte - groups of apps on one screen with a switch hotkey, an activity island, and saved startup layouts.
+rem skifte - groups of apps on one screen with a switch hotkey, and saved startup layouts.
 rem "skifte" opens the window (it then lives in the tray); "skifte <command>" runs skifte.py (try "skifte help").
 rem Its Python is %LOCALAPPDATA%\Skifte\venv, made by setup.cmd.
 setlocal

@@ -1,6 +1,6 @@
 """Arrange - where Teams and Outlook go, separately for "Teams is chosen" and "Outlook is chosen".
 
-A *scene* is where both apps sit when one of them is chosen (hotkey, island, Show button). There are two
+A *scene* is where both apps sit when one of them is chosen (hotkey, Show button). There are two
 scenes - one per app - so e.g. the chosen app can take the top two-thirds and the other the strip below.
 
 ArrangeCanvas draws the target screen (area above the taskbar, at the screen's real proportions) with one box

@@ -1,22 +1,18 @@
-"""skifte_core - the Windows side of Skifte: screens, app windows, starting apps, Teams/Outlook activity.
+"""skifte_core - the Windows side of Skifte: screens, app windows, starting apps.
 
-Pure ctypes + sqlite3 (no extra packages), shared by the window (skifte_app.py) and the CLI (skifte.py).
+Pure ctypes (no extra packages), shared by the window (skifte_app.py) and the CLI (skifte.py).
 
 Built to be plain about what it does, so it behaves well next to endpoint security software:
   * no hooks, no synthesised input, no PowerShell, no network, nothing hidden or detached;
   * other processes are only asked for their image path and app id with PROCESS_QUERY_LIMITED_INFORMATION
     (what Task Manager uses) - never their memory or command line;
   * apps are started with ShellExecute (os.startfile), the call Explorer makes on a double-click;
-  * activity is read from the Windows notification database, opened read-only. Teams keeps its taskbar
-    badge (unread count) there, and Outlook's new-mail toasts land there too.
 """
 import ctypes
 import difflib
-import html
 import json
 import os
 import re
-import sqlite3
 import struct
 import time
 import uuid
@@ -52,7 +48,6 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 WPF_RESTORETOMAXIMIZED = 2
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 WM_HOTKEY = 0x0312
-WDA_EXCLUDEFROMCAPTURE = 0x11
 
 
 class RECT(ctypes.Structure):
@@ -784,11 +779,6 @@ def window_pid(hwnd):
     return pid.value
 
 
-def exclude_from_capture(hwnd):
-    """Keep one of OUR windows (the pill) out of screen shares and recordings."""
-    return bool(user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
-
-
 # ---- moving windows -----------------------------------------------------------------------------------
 def _to_normal(hwnd):
     """Un-minimise / un-maximise without stealing focus."""
@@ -995,7 +985,7 @@ class PairApp:
     key: str
     name: str
     emoji: str
-    aumid: str            # the notification sender and how to start it
+    aumid: str            # how to start it
     exes: tuple
     classes: tuple
     title_end: str
@@ -1146,31 +1136,6 @@ def window_exe(hwnd):
     return _process_info(pid)[0] if pid else ""
 
 
-def window_title(hwnd):
-    return _text(hwnd, user32.GetWindowTextW) if hwnd and user32.IsWindow(hwnd) else ""
-
-
-def title_change(old, new):
-    """What changed in a window title, short: 'PC-1 - ScreenConnect - Connected' -> '... - Disconnected' gives
-    'Connected → Disconnected'. Falls back to the new title."""
-    split = lambda t: [p.strip() for p in re.split(r"\s+[-–—|]\s+", t or "") if p.strip()]
-    a, b = split(old), split(new)
-    gone, came = [p for p in a if p not in b], [p for p in b if p not in a]
-    if len(gone) == 1 and len(came) == 1:
-        return f"{gone[0][:40]} → {came[0][:40]}"
-    if came and not gone:
-        return " - ".join(came)[:80]
-    if gone and not came:
-        return "No longer " + " - ".join(gone)[:70]
-    return (new or "").strip()[:80] or "Title cleared"
-
-
-def says_any(text, says):
-    """says: 'urgent, Anna' - True when the text has any of them (no words = anything goes)."""
-    words = [s.strip().casefold() for s in (says or "").split(",") if s.strip()]
-    return not words or any(s in (text or "").casefold() for s in words)
-
-
 def find_main_window(app, windows, remembered=0, taken=frozenset()):
     """The app's main window: the one we used last if it's still there, else the best-looking big one.
     (Pop-out chats, meeting windows and opened mails are smaller and titled differently.)"""
@@ -1269,107 +1234,6 @@ def app_logo(aumid, want=64):
         return os.path.join(folder, min(cands)[3])
     except (OSError, ValueError, ET.ParseError):
         return ""
-
-
-# ---- activity (Windows notification database, read-only) ----------------------------------------------
-FT_EPOCH = 11644473600
-NOTIF_DB = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db")
-_ATTENTION_GLYPHS = {"activity", "alert", "alarm", "attention", "newmessage", "error"}
-
-
-def filetime_now():
-    return int((time.time() + FT_EPOCH) * 10_000_000)
-
-
-def filetime_to_epoch(ft):
-    return ft / 10_000_000 - FT_EPOCH if ft else 0.0
-
-
-@dataclass
-class Activity:
-    running: bool = True
-    badge: int = 0           # the app's own unread number on its taskbar icon (Teams)
-    glyph: bool = False      # a badge symbol instead of a number
-    new_toasts: int = 0      # notifications since you last looked at the app
-    last_time: float = 0.0
-    last_text: str = ""
-    error: str = ""
-    note: str = ""           # Skifte's own news about its window: asked for attention, its title changed
-
-    @property
-    def count(self):
-        return self.badge or self.new_toasts
-
-    @property
-    def has_new(self):
-        return bool(self.badge or self.glyph or self.new_toasts or self.note)
-
-
-def _toast_text(payload, full=False):
-    s = payload.decode("utf-8", "ignore") if isinstance(payload, (bytes, bytearray)) else str(payload or "")
-    texts = [html.unescape(re.sub(r"<[^>]+>", "", t)).strip() for t in re.findall(r"<text[^>]*>(.*?)</text>", s, re.S)]
-    if full:
-        return " ".join(t for t in texts if t)
-    return " — ".join(t for t in texts[:2] if t)[:90]
-
-
-def notification_senders():
-    """The app ids Windows keeps notifications for (an app shows up once it has sent one)."""
-    try:
-        con = sqlite3.connect(f"file:{NOTIF_DB}?mode=ro", uri=True, timeout=0.5)
-    except sqlite3.Error:
-        return set()
-    try:
-        return {r[0] for r in con.execute("select PrimaryId from NotificationHandler") if r[0]}
-    except sqlite3.Error:
-        return set()
-    finally:
-        con.close()
-
-
-def read_activity(seen_ft, apps=PAIR, says=None):
-    """{app key: Activity}. seen_ft = {key: FILETIME you last had that app in front}.
-    says = {key: 'word, other'}: only notifications whose text has one of those count for that app."""
-    says = says or {}
-    res = {a.key: Activity() for a in apps}
-    try:
-        con = sqlite3.connect(f"file:{NOTIF_DB}?mode=ro", uri=True, timeout=0.5)
-    except sqlite3.Error as ex:
-        for a in res.values():
-            a.error = str(ex)
-        return res
-    try:
-        now = filetime_now()
-        for app in apps:
-            act = res[app.key]
-            row = con.execute("select RecordId from NotificationHandler where PrimaryId=?", (app.aumid,)).fetchone()
-            if not row:
-                continue
-            hid = row[0]
-            b = con.execute("select Payload from Notification where HandlerId=? and Type='badge' "
-                            "order by ArrivalTime desc limit 1", (hid,)).fetchone()
-            if b:
-                m = re.search(rb'value="([^"]*)"', bytes(b[0] or b""))
-                v = m.group(1).decode("ascii", "ignore") if m else ""
-                if v.isdigit():
-                    act.badge = int(v)
-                else:
-                    act.glyph = v.lower() in _ATTENTION_GLYPHS
-            rows = con.execute("select ArrivalTime, Payload from Notification where HandlerId=? and Type='toast' "
-                               "and ArrivalTime>? and (ExpiryTime=0 or ExpiryTime>?) order by ArrivalTime desc",
-                               (hid, int(seen_ft.get(app.key, now)), now)).fetchall()
-            if says.get(app.key):
-                rows = [r for r in rows if says_any(_toast_text(r[1], full=True), says[app.key])]
-            act.new_toasts = len(rows)
-            if rows:
-                act.last_time = filetime_to_epoch(rows[0][0])
-                act.last_text = _toast_text(rows[0][1])
-    except sqlite3.Error as ex:
-        for a in res.values():
-            a.error = str(ex)
-    finally:
-        con.close()
-    return res
 
 
 # ---- layouts ------------------------------------------------------------------------------------------
